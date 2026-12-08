@@ -1,0 +1,21 @@
+# Dependencies & Build Artifacts
+node_modules/
+dist/
+.vercel/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Environment & Local Secrets
+.env
+.env.*
+!.env.example
+
+# Windows / OS Launcher Shortcuts & Desktop Junk
+*.bat
+*.vbs
+*.url
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,77 @@
+/* Import ONCE in src/main.tsx, after your existing index.css:  import './ui/ui.css'; */
+
+:root {
+  --accent: 3 129 254; /* Samsung One UI Blue (#0381FE) */
+}
+
+/* Frosted surface for headers, tab bars, toasts, palette */
+.pf-glass {
+  background: rgb(255 255 255 / 0.72);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  border: 1px solid rgb(60 60 67 / 0.12);
+}
+.dark .pf-glass {
+  background: rgb(5 6 9 / 0.84);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+/* iOS 27.2 Ultra Glassmorphic Surface */
+.iso-glass {
+  background: rgba(255, 255, 255, 0.8);
+  -webkit-backdrop-filter: saturate(190%) blur(24px);
+  backdrop-filter: saturate(190%) blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  box-shadow: 0 8px 32px 0 rgba(0, 113, 227, 0.08);
+}
+.dark .iso-glass {
+  background: rgba(6, 7, 11, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 12px 36px 0 rgba(0, 0, 0, 0.78);
+}
+
+/* Money figures: fixed-width digits so numbers never jitter while animating */
+.pf-amount {
+  font-variant-numeric: tabular-nums;
+  transition: filter 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.25s ease;
+}
+
+/* Privacy mode: blurs all sensitive financial numbers (.pf-amount) across dashboard, wallets, summary cards, and savings goals */
+[data-private="true"] .pf-amount,
+.pf-blur-amount {
+  filter: blur(8px);
+  user-select: none;
+  cursor: pointer;
+}
+
+/* Hovering or active tap temporarily reveals the number for convenience */
+[data-private="true"] .pf-amount:hover,
+.pf-blur-amount:hover {
+  filter: none !important;
+  user-select: auto !important;
+}
+
+/* Input fields, typing keypads and transaction addition sheets are NEVER blurred */
+.pf-no-blur,
+[data-private="true"] .pf-no-blur,
+[data-private="true"] .pf-no-blur *,
+input,
+textarea,
+select {
+  filter: none !important;
+  user-select: auto !important;
+}
+
+:focus-visible {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
