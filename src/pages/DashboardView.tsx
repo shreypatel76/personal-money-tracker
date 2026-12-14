@@ -6,6 +6,7 @@ import { TransferModal } from '../components/modals/TransferModal';
 import { InvestmentModal } from '../components/modals/InvestmentModal';
 import { WalletModal } from '../components/modals/WalletModal';
 import { WalletCardStack } from '../components/WalletCardStack';
+import { RecoverAccountBanner } from '../components/RecoverAccountBanner';
 import { Modal } from '../components/Modal';
 import { AnimatedNumber, IsoIcon, type IsoTheme, useReducedMotion } from '../ui';
 import { formatCurrency } from '../services/currency';
@@ -205,6 +206,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
 
   return (
     <div className="space-y-4 sm:space-y-5 pb-8">
+      <RecoverAccountBanner
+        activeTransactionsCount={transactions.filter((t) => !t.isDeleted).length}
+      />
+
       {/* ─── 1. Net Worth & Asset Allocation Hero (Image-2 Compact Format) ──────── */}
       <section className="card p-4 sm:p-5 relative overflow-hidden animate-fade-up">
         <div className="pointer-events-none absolute -top-20 -right-20 w-64 h-64 rounded-full bg-primary-500/10 blur-3xl" />

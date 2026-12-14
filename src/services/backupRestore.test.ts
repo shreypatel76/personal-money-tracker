@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { encryptData } from './crypto';
-import { isEncryptedBackupText, parseAndValidateBackupPayload } from './backupRestore';
+import {
+  isEncryptedBackupText,
+  parseAndValidateBackupPayload,
+  remapValidatedBackupIds,
+} from './backupRestore';
 
 describe('Shared Backup Restore Validation', () => {
   it('validates and remaps recovered JSON backup rows safely while stripping prototype keys', async () => {
@@ -73,5 +77,37 @@ describe('Shared Backup Restore Validation', () => {
     const parsed = await parseAndValidateBackupPayload(encrypted, 'target-u', 'RecoverPass#123', 'backup.pfenc');
     expect(parsed.wallets[0].id).toBe('w-enc');
     expect(parsed.wallets[0].userId).toBe('target-u');
+  });
+
+  it('remaps primary IDs and preserves foreign keys when restoring into another profile', async () => {
+    const rawJson = JSON.stringify({
+      app: 'PersonalFinance',
+      wallets: [{ id: 'w-orig', name: 'SBI BANK', openingBalancePaise: 1000, currentBalancePaise: 500 }],
+      expenseCategories: [{ id: 'cat-orig', name: 'FOOD', subcategories: ['Lunch'] }],
+      savingsGoals: [{ id: 'g-orig', name: 'Laptop', targetAmountPaise: 50000 }],
+      transactions: [
+        {
+          id: 'tx-orig',
+          type: 'expense',
+          amountPaise: 500,
+          walletId: 'w-orig',
+          categoryId: 'cat-orig',
+          referenceId: 'g-orig',
+        },
+      ],
+    });
+
+    const parsed = await parseAndValidateBackupPayload(rawJson, 'target-profile-id');
+    const remapped = remapValidatedBackupIds(parsed);
+
+    expect(remapped.wallets[0].id).not.toBe('w-orig');
+    expect(remapped.expenseCategories[0].id).not.toBe('cat-orig');
+    expect(remapped.savingsGoals[0].id).not.toBe('g-orig');
+    expect(remapped.transactions[0].id).not.toBe('tx-orig');
+
+    // Foreign keys match new UUIDs cleanly
+    expect(remapped.transactions[0].walletId).toBe(remapped.wallets[0].id);
+    expect(remapped.transactions[0].categoryId).toBe(remapped.expenseCategories[0].id);
+    expect(remapped.transactions[0].referenceId).toBe(remapped.savingsGoals[0].id);
   });
 });

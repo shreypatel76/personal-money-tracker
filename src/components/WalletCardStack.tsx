@@ -1,5 +1,15 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Pencil, Sparkles, Archive, ArrowUpRight, Layers, Volume2, VolumeX } from 'lucide-react';
+import {
+  Pencil,
+  Sparkles,
+  Archive,
+  ArrowUpRight,
+  Layers,
+  Volume2,
+  VolumeX,
+  ChevronUp,
+  ChevronDown,
+} from 'lucide-react';
 import { formatCurrency } from '../services/currency';
 import { useReducedMotion } from '../ui';
 import {
@@ -757,8 +767,8 @@ export const WalletCardStack: React.FC<WalletCardStackProps> = ({
       }`}
     >
       {/* Compact Deck Utility Bar */}
-      {(selectedIdx !== -1 || showSoundToggle) && (
-        <div className="mb-2 flex items-center justify-between gap-2 px-0.5 min-h-[22px]">
+      {(wallets.length > 1 || selectedIdx !== -1 || showSoundToggle) && (
+        <div className="mb-2 flex items-center justify-between gap-2 px-0.5 min-h-[26px]">
           {selectedIdx !== -1 ? (
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary">
               <Layers className="h-3 w-3" />
@@ -766,16 +776,38 @@ export const WalletCardStack: React.FC<WalletCardStackProps> = ({
             </span>
           ) : (
             <span className="text-[11px] font-medium text-[var(--text-tertiary)]">
-              Tap or swipe to focus a card
+              Tap, swipe, or swap cards
             </span>
           )}
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            {wallets.length > 1 && (
+              <div className="inline-flex items-center rounded-full bg-[var(--elevated)] border border-[var(--border-subtle)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => cycleSelection(-1)}
+                  title="Swap to previous wallet card"
+                  aria-label="Swap to previous wallet card"
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-full text-[var(--text-secondary)] hover:text-primary hover:bg-[var(--surface)] active:scale-90 transition-all"
+                >
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => cycleSelection(1)}
+                  title="Swap to next wallet card"
+                  aria-label="Swap to next wallet card"
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-full text-[var(--text-secondary)] hover:text-primary hover:bg-[var(--surface)] active:scale-90 transition-all"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             {selectedIdx !== -1 && (
               <button
                 type="button"
                 onClick={() => selectWalletWithFeedback(null, 'collapse')}
-                className="text-[11px] font-semibold text-[var(--text-secondary)] hover:text-primary transition-colors"
+                className="px-1.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-primary transition-colors"
               >
                 Collapse
               </button>
@@ -786,7 +818,7 @@ export const WalletCardStack: React.FC<WalletCardStackProps> = ({
                 onClick={() => setSoundEnabled(!soundOn)}
                 title={soundOn ? 'Mute swipe sound' : 'Enable swipe sound'}
                 aria-label={soundOn ? 'Mute card swipe sound' : 'Enable card swipe sound'}
-                className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[var(--elevated)] hover:bg-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-primary transition-colors"
+                className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-[var(--elevated)] hover:bg-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-primary transition-colors"
               >
                 {soundOn ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3 opacity-70" />}
               </button>
@@ -843,10 +875,10 @@ export const WalletCardStack: React.FC<WalletCardStackProps> = ({
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
                   handleCardClick(wallet.id);
-                } else if (e.key === 'ArrowDown') {
+                } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
                   e.preventDefault();
                   cycleSelection(1);
-                } else if (e.key === 'ArrowUp') {
+                } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
                   e.preventDefault();
                   cycleSelection(-1);
                 }

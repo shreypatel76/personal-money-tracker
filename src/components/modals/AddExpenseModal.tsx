@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Modal } from '../Modal';
 import { useFinance } from '../../context/FinanceContext';
 import { rupeesToPaise } from '../../services/currency';
-import { playExpenseAddedSound } from '../../utils/soundEffects';
+import { playAmountEntrySound, playExpenseAddedSound } from '../../utils/soundEffects';
 
 interface AddExpenseModalProps {
   isOpen: boolean;
@@ -122,7 +122,13 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({ isOpen, onClos
               required
               placeholder="0.00"
               value={amount}
-              onChange={(e) => setAmount(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                if (next !== amount) {
+                  playAmountEntrySound(next.length < amount.length ? 'operator' : 'digit', 'expense');
+                }
+                setAmount(next);
+              }}
               className="w-full pl-8 pr-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-[#0D0E14] border border-slate-200 dark:border-white/[0.11] text-slate-900 dark:text-white font-semibold text-base focus:outline-none focus:ring-2 focus:ring-rose-500"
             />
           </div>

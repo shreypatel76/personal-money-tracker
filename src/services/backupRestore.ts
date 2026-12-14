@@ -124,8 +124,82 @@ export async function parseAndValidateBackupPayload(
 }
 
 /**
- * Atomically restores validated backup tables into IndexedDB for `userId`,
- * aborting if any incoming primary keys collide with another local profile's records.
+ * Generates fresh unique UUIDs for every entity in a validated backup while preserving all
+ * foreign-key links (`walletId`, `targetWalletId`, `categoryId`, `goalId`, `investmentId`,
+ * `vehicleId`, `referenceId`). Used when importing a backup into a new account profile on a
+ * device where another profile already owns the original IDs.
+ */
+export function remapValidatedBackupIds(validated: ValidatedBackupData): ValidatedBackupData {
+  const idMap = new Map<string, string>();
+  const tableNames = [
+    'wallets',
+    'transactions',
+    'incomeCategories',
+    'expenseCategories',
+    'savingsGoals',
+    'savingsContributions',
+    'investments',
+    'investmentTransactions',
+    'rechargeRecords',
+    'vehicles',
+    'fuelRecords',
+    'recurringExpenses',
+  ] as const;
+
+  for (const tName of tableNames) {
+    for (const row of validated[tName]) {
+      if (row.id && !idMap.has(row.id)) {
+        idMap.set(row.id, crypto.randomUUID());
+      }
+    }
+  }
+
+  const fkFields = [
+    'walletId',
+    'targetWalletId',
+    'categoryId',
+    'goalId',
+    'investmentId',
+    'vehicleId',
+    'referenceId',
+  ] as const;
+
+  const mapRows = (rows: Record<string, any>[]) =>
+    rows.map((row) => {
+      const next: Record<string, any> = {
+        ...row,
+        id: idMap.get(row.id) || crypto.randomUUID(),
+      };
+      for (const fk of fkFields) {
+        if (typeof row[fk] === 'string' && idMap.has(row[fk])) {
+          next[fk] = idMap.get(row[fk]);
+        }
+      }
+      return next;
+    });
+
+  return {
+    wallets: mapRows(validated.wallets),
+    transactions: mapRows(validated.transactions),
+    incomeCategories: mapRows(validated.incomeCategories),
+    expenseCategories: mapRows(validated.expenseCategories),
+    savingsGoals: mapRows(validated.savingsGoals),
+    savingsContributions: mapRows(validated.savingsContributions),
+    investments: mapRows(validated.investments),
+    investmentTransactions: mapRows(validated.investmentTransactions),
+    rechargeRecords: mapRows(validated.rechargeRecords),
+    vehicles: mapRows(validated.vehicles),
+    fuelRecords: mapRows(validated.fuelRecords),
+    recurringExpenses: mapRows(validated.recurringExpenses),
+    meta: validated.meta,
+  };
+}
+
+/**
+ * Atomically restores validated backup tables into IndexedDB for `userId`.
+ * If any incoming row ID is already owned by a different profile on this device,
+ * all backup IDs and foreign keys are safely remapped to fresh UUIDs so neither
+ * profile overwrites the other.
  */
 export async function restoreBackupIntoUser(params: {
   userId: string;
@@ -153,41 +227,59 @@ export async function restoreBackupIntoUser(params: {
       db.auditLogs,
     ],
     async () => {
+      const checkForeignCollision = async () => {
+        const checks: Array<{
+          table: { bulkGet: (ids: string[]) => Promise<Array<{ userId?: string } | undefined>> };
+          rows: Record<string, any>[];
+        }> = [
+          { table: db.wallets, rows: validated.wallets },
+          { table: db.transactions, rows: validated.transactions },
+          { table: db.incomeCategories, rows: validated.incomeCategories },
+          { table: db.expenseCategories, rows: validated.expenseCategories },
+          { table: db.savingsGoals, rows: validated.savingsGoals },
+          { table: db.savingsContributions, rows: validated.savingsContributions },
+          { table: db.investments, rows: validated.investments },
+          { table: db.investmentTransactions, rows: validated.investmentTransactions },
+          { table: db.rechargeRecords, rows: validated.rechargeRecords },
+          { table: db.vehicles, rows: validated.vehicles },
+          { table: db.fuelRecords, rows: validated.fuelRecords },
+          { table: db.recurringExpenses, rows: validated.recurringExpenses },
+        ];
+        for (const { table, rows } of checks) {
+          if (!rows.length) continue;
+          const existing = await table.bulkGet(rows.map((r) => r.id));
+          if (existing.some((row) => row && row.userId && row.userId !== userId)) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const hasCollision = await checkForeignCollision();
+      const targetData = hasCollision ? remapValidatedBackupIds(validated) : validated;
+
       const tableBindings: Array<{
         table: {
-          bulkGet: (ids: string[]) => Promise<Array<{ userId?: string } | undefined>>;
           bulkPut: (rows: any[]) => Promise<unknown>;
         };
         rows: Record<string, any>[];
-        label: string;
       }> = [
-        { table: db.wallets, rows: validated.wallets, label: 'wallets' },
-        { table: db.transactions, rows: validated.transactions, label: 'transactions' },
-        { table: db.incomeCategories, rows: validated.incomeCategories, label: 'incomeCategories' },
-        { table: db.expenseCategories, rows: validated.expenseCategories, label: 'expenseCategories' },
-        { table: db.savingsGoals, rows: validated.savingsGoals, label: 'savingsGoals' },
-        { table: db.savingsContributions, rows: validated.savingsContributions, label: 'savingsContributions' },
-        { table: db.investments, rows: validated.investments, label: 'investments' },
-        {
-          table: db.investmentTransactions,
-          rows: validated.investmentTransactions,
-          label: 'investmentTransactions',
-        },
-        { table: db.rechargeRecords, rows: validated.rechargeRecords, label: 'rechargeRecords' },
-        { table: db.vehicles, rows: validated.vehicles, label: 'vehicles' },
-        { table: db.fuelRecords, rows: validated.fuelRecords, label: 'fuelRecords' },
-        { table: db.recurringExpenses, rows: validated.recurringExpenses, label: 'recurringExpenses' },
+        { table: db.wallets, rows: targetData.wallets },
+        { table: db.transactions, rows: targetData.transactions },
+        { table: db.incomeCategories, rows: targetData.incomeCategories },
+        { table: db.expenseCategories, rows: targetData.expenseCategories },
+        { table: db.savingsGoals, rows: targetData.savingsGoals },
+        { table: db.savingsContributions, rows: targetData.savingsContributions },
+        { table: db.investments, rows: targetData.investments },
+        { table: db.investmentTransactions, rows: targetData.investmentTransactions },
+        { table: db.rechargeRecords, rows: targetData.rechargeRecords },
+        { table: db.vehicles, rows: targetData.vehicles },
+        { table: db.fuelRecords, rows: targetData.fuelRecords },
+        { table: db.recurringExpenses, rows: targetData.recurringExpenses },
       ];
 
-      for (const { table, rows, label } of tableBindings) {
+      for (const { table, rows } of tableBindings) {
         if (!rows.length) continue;
-        const existing = await table.bulkGet(rows.map((r) => r.id));
-        const foreignConflict = existing.some((row) => row && row.userId && row.userId !== userId);
-        if (foreignConflict) {
-          throw new Error(
-            `Restore aborted: backup "${label}" contains record IDs owned by another profile on this device.`
-          );
-        }
         await table.bulkPut(rows);
       }
     }

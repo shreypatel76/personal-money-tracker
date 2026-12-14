@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Delete, Sparkles, Plus, Equal, X, Calculator, ChevronDown } from 'lucide-react';
 import { toPaise } from './format';
 import { Portal, useBodyScrollLock } from './Portal';
+import { playAmountEntrySound } from '../utils/soundEffects';
 
 export type TxType = 'expense' | 'income';
 
@@ -197,7 +198,15 @@ export function QuickAddSheet({
     }
   }, [open, sorted, categoryId]);
 
-  const press = (k: string) =>
+  const press = (k: string) => {
+    const soundKind =
+      k === 'clear'
+        ? 'clear'
+        : k === '+' || k === '-' || k === '*' || k === '=' || k === 'back' || k === '.'
+        ? 'operator'
+        : 'digit';
+    playAmountEntrySound(soundKind, type);
+
     setAmount((a) => {
       if (k === 'back') {
         if (a.length <= 1) return '0';
@@ -218,8 +227,10 @@ export function QuickAddSheet({
       if (a === '0') return k;
       return a + k;
     });
+  };
 
   const handleQuickAddAmount = (addVal: number) => {
+    playAmountEntrySound('digit', type);
     setAmount((prev) => {
       const currentNum = parseFloat(evaluateMathExpression(prev)) || 0;
       return String(currentNum + addVal);
@@ -372,7 +383,10 @@ export function QuickAddSheet({
                   type="button"
                   role="radio"
                   aria-checked={type === t}
-                  onClick={() => setType(t)}
+                  onClick={() => {
+                    playAmountEntrySound('operator', t);
+                    setType(t);
+                  }}
                   className={`min-h-[36px] rounded-[10px] py-1.5 capitalize transition-all ${
                     type === t
                       ? 'bg-white shadow-sm dark:bg-[#101219] text-black dark:text-white font-extrabold dark:border dark:border-white/[0.08]'
@@ -417,7 +431,9 @@ export function QuickAddSheet({
                     key={tpl.id}
                     type="button"
                     onClick={() => {
-                      setType(tpl.type ?? 'expense');
+                      const nextType = tpl.type ?? 'expense';
+                      playAmountEntrySound('digit', nextType);
+                      setType(nextType);
                       setAmount(String(tpl.amountPaise / 100));
                       setCategoryId(tpl.categoryId);
                       if (tpl.walletId) setWalletId(tpl.walletId);

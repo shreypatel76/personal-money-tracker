@@ -16,9 +16,11 @@ import {
 } from './serverAuth';
 import {
   isSoundEnabled,
+  playAmountEntrySound,
   playExpenseAddedSound,
   playIncomeAddedSound,
   playTransactionSuccessSound,
+  playWalletSwipeSound,
   resetSoundCooldownsForTest,
   setSoundEnabled,
   shouldTriggerSound,
@@ -316,11 +318,24 @@ describe('Quick Sheet Math, Audio Feedback Safeguards & Balance Integrity', () =
     expect(shouldTriggerSound('income-added', 250)).toBe(false);
 
     // Fallback when window/AudioContext is unavailable in headless/restricted environment
+    expect(() => playAmountEntrySound('digit', 'income')).not.toThrow();
+    expect(() => playAmountEntrySound('digit', 'expense')).not.toThrow();
+    expect(() => playAmountEntrySound('operator', 'expense')).not.toThrow();
+    expect(() => playAmountEntrySound('clear', 'expense')).not.toThrow();
+    expect(() => playWalletSwipeSound('cycle')).not.toThrow();
+    expect(() => playWalletSwipeSound('focus')).not.toThrow();
     expect(() => playIncomeAddedSound()).not.toThrow();
     expect(() => playExpenseAddedSound()).not.toThrow();
     expect(() => playTransactionSuccessSound()).not.toThrow();
     expect(() => setSoundEnabled(false)).not.toThrow();
     expect(typeof isSoundEnabled()).toBe('boolean');
+
+    // Rapid cooldown dedup guards on entry and wallet card swap
+    resetSoundCooldownsForTest();
+    expect(shouldTriggerSound('amount-entry-expense-digit', 55)).toBe(true);
+    expect(shouldTriggerSound('amount-entry-expense-digit', 55)).toBe(false);
+    expect(shouldTriggerSound('wallet-swipe-cycle', 120)).toBe(true);
+    expect(shouldTriggerSound('wallet-swipe-cycle', 120)).toBe(false);
   });
 
   it('recomputes combined account & migrated guest balances deterministically without overwriting existing entries', () => {
