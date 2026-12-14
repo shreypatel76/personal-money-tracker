@@ -9,8 +9,14 @@ import {
   AlertCircle,
   ArrowLeft,
   Send,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { db } from '../db';
+import { executeSync } from '../services/syncEngine';
+import { getSessionVaultSecret } from '../services/vaultManager';
+import { validatePasswordStrength } from '../services/serverAuth';
+import { playConfirmationSound } from '../utils/soundEffects';
 import {
   isGoogleOAuthConfigured,
   isGmailDomain,
@@ -93,8 +99,8 @@ export const GmailAuthPanel: React.FC<GmailAuthPanelProps> = ({ embedded = false
   const [otpTargetEmail, setOtpTargetEmail] = useState('');
 
   const inputClass = embedded
-    ? 'w-full px-3.5 py-2 rounded-[12px] bg-white/[0.07] border border-white/[0.14] text-xs font-semibold text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]'
-    : 'w-full px-3.5 py-2 rounded-[14px] bg-slate-50 dark:bg-[#0D0E14] border border-slate-200 dark:border-white/[0.1] text-xs font-semibold text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0071E3]';
+    ? 'w-full px-3.5 py-2.5 min-h-[42px] rounded-[12px] bg-white/[0.07] border border-white/[0.14] text-base sm:text-xs font-semibold text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]'
+    : 'w-full px-3.5 py-2.5 min-h-[42px] rounded-[14px] bg-slate-50 dark:bg-[#0D0E14] border border-slate-200 dark:border-white/[0.1] text-base sm:text-xs font-semibold text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0071E3]';
 
   const labelClass = embedded
     ? 'block text-xs font-semibold text-slate-300 mb-1'
@@ -461,13 +467,18 @@ export const LinkGmailCard: React.FC<LinkGmailCardProps> = ({ onStatus }) => {
 
   const [gmailInput, setGmailInput] = useState(currentUser?.email || '');
   const [passphrase, setPassphrase] = useState('');
+  const [cloudPassword, setCloudPassword] = useState('');
   const [verifiedGoogle, setVerifiedGoogle] = useState<GoogleAccountIdentity | null>(null);
   const [isLinking, setIsLinking] = useState(false);
+  const [isSyncingNow, setIsSyncingNow] = useState(false);
 
   const [otpChallengeToken, setOtpChallengeToken] = useState<string | null>(null);
   const [otpTargetEmail, setOtpTargetEmail] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
+
+  const isPassphraseWeakForServer =
+    passphrase.length >= 8 && !validatePasswordStrength(passphrase).valid;
 
   const handleGoogleSelect = async () => {
     try {
@@ -522,6 +533,7 @@ export const LinkGmailCard: React.FC<LinkGmailCardProps> = ({ onStatus }) => {
       const res = await linkGmailToCurrentUser({
         email: targetEmail,
         passphrase,
+        cloudPassword: cloudPassword.trim() || undefined,
         googleSub: verifiedGoogle?.googleSub,
         avatarUrl: verifiedGoogle?.avatarUrl,
       });
@@ -530,12 +542,51 @@ export const LinkGmailCard: React.FC<LinkGmailCardProps> = ({ onStatus }) => {
         return;
       }
       setPassphrase('');
+      setCloudPassword('');
+      playConfirmationSound();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pf-sync-completed'));
+      }
       const baseMsg = `Gmail (${targetEmail}) linked to @${currentUser?.username}. ${res.syncMessage || ''}`.trim();
       await triggerInboxOtp(targetEmail, baseMsg);
     } catch (err: unknown) {
       onStatus({ type: 'error', text: (err as Error).message || 'Failed to link Gmail account.' });
     } finally {
       setIsLinking(false);
+    }
+  };
+
+  const handleSyncNowClick = async () => {
+    if (!currentUser) return;
+    setIsSyncingNow(true);
+    try {
+      const vault = await db.syncVaults.where('userId').equals(currentUser.id).first();
+      const secret = getSessionVaultSecret(currentUser.id);
+      if (!vault || !secret) {
+        onStatus({
+          type: 'error',
+          text: 'Verify your passphrase below once to unlock the encrypted cloud vault before syncing.',
+        });
+        return;
+      }
+      const res = await executeSync({ vault, secret, forceFullPush: false });
+      if (!res.success) {
+        onStatus({
+          type: 'error',
+          text: res.error || 'Cloud relay is unavailable or KV storage is not configured.',
+        });
+        return;
+      }
+      playConfirmationSound();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pf-sync-completed'));
+      }
+      onStatus({
+        type: 'success',
+        text: `Synced across devices (${res.pushedCount} pushed, ${res.pulledCount} pulled).`,
+      });
+    } finally {
+      setIsSyncingNow(false);
     }
   };
 
@@ -577,19 +628,24 @@ export const LinkGmailCard: React.FC<LinkGmailCardProps> = ({ onStatus }) => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {currentUser?.emailVerified && (
               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/25">
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 Inbox Verified
               </span>
             )}
-            {currentUser?.authProvider === 'gmail' && currentUser.cloudVaultId && (
+            {currentUser?.serverUserId && currentUser?.cloudVaultId ? (
               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                Gmail Vault Ready
+                Anywhere Access Active
               </span>
-            )}
+            ) : currentUser?.authProvider === 'gmail' && currentUser.cloudVaultId ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25">
+                <AlertCircle className="w-3.5 h-3.5" />
+                Local Only — Link Below for Cloud Auth
+              </span>
+            ) : null}
           </div>
         </div>
 
@@ -623,24 +679,51 @@ export const LinkGmailCard: React.FC<LinkGmailCardProps> = ({ onStatus }) => {
 
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-[var(--text-tertiary)] mb-1.5">
-              Verify Master Passphrase *
+              Verify Current Passphrase *
             </label>
             <input
               type="password"
               required
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
-              placeholder="Your current profile passphrase"
-              className="input-field"
+              placeholder="Current profile passphrase"
+              className="input-field text-base sm:text-xs"
             />
           </div>
         </div>
 
+        {isPassphraseWeakForServer && (
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-[var(--text-tertiary)] mb-1.5">
+              Cloud Login Password (min 8 chars + letter &amp; number/symbol) *
+            </label>
+            <input
+              type="password"
+              required
+              value={cloudPassword}
+              onChange={(e) => setCloudPassword(e.target.value)}
+              placeholder="Strong password used when signing in from another device"
+              className="input-field text-base sm:text-xs"
+            />
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <span className="text-[11px] text-[var(--text-tertiary)]">
-            Zero-knowledge encrypted using your passphrase — Gmail alone cannot decrypt your finances.
+            Zero-knowledge encrypted — access this exact Gmail ID anytime from any phone or laptop.
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {currentUser?.cloudVaultId && (
+              <button
+                type="button"
+                disabled={isSyncingNow || isLinking}
+                onClick={() => void handleSyncNowClick()}
+                className="btn-secondary text-xs flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingNow ? 'animate-spin' : ''}`} />
+                {isSyncingNow ? 'Syncing...' : 'Sync Now'}
+              </button>
+            )}
             {currentUser?.authProvider === 'gmail' && currentUser.email && !currentUser.emailVerified && (
               <button
                 type="button"
@@ -655,8 +738,10 @@ export const LinkGmailCard: React.FC<LinkGmailCardProps> = ({ onStatus }) => {
             <button type="submit" disabled={isLinking} className="btn-primary flex-shrink-0">
               <Cloud className="w-4 h-4" />
               {isLinking
-                ? 'Linking...'
-                : currentUser?.authProvider === 'gmail'
+                ? 'Connecting...'
+                : !currentUser?.serverUserId && currentUser?.email
+                ? 'Activate Anywhere Cloud Access'
+                : currentUser?.serverUserId
                 ? 'Update Gmail Link'
                 : 'Link Gmail Account'}
             </button>

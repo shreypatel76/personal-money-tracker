@@ -51,7 +51,9 @@ import type { User, UserSettings } from '../types';
 export interface GmailLinkResult {
   success: boolean;
   vaultId?: string;
+  serverSynced?: boolean;
   synced?: boolean;
+  recoveryCode?: string;
   syncMessage?: string;
   error?: string;
 }
@@ -60,6 +62,7 @@ export interface GmailContinueResult {
   success: boolean;
   mode?: 'signed_in' | 'created' | 'synced_from_cloud';
   userId?: string;
+  recoveryCode?: string;
   syncMessage?: string;
   error?: string;
 }
@@ -128,6 +131,7 @@ interface AuthContextType {
   linkGmailToCurrentUser: (params: {
     email: string;
     passphrase: string;
+    cloudPassword?: string;
     googleSub?: string;
     avatarUrl?: string;
   }) => Promise<GmailLinkResult>;
@@ -509,6 +513,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const linkGmailToCurrentUser = async (params: {
     email: string;
     passphrase: string;
+    cloudPassword?: string;
     googleSub?: string;
     avatarUrl?: string;
   }): Promise<GmailLinkResult> => {
@@ -538,15 +543,167 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
-      // 1. Provision Gmail Cloud Vault locally & commit profile update immediately (<100ms, never blocks on network)
+      const serverPassword = (params.cloudPassword || params.passphrase).trim();
+      const pwdStrength = validatePasswordStrength(serverPassword);
+      if (!pwdStrength.valid) {
+        return {
+          success: false,
+          error:
+            pwdStrength.error ||
+            'Cloud password must be at least 8 characters and include letters and a number or symbol.',
+        };
+      }
+
+      const now = new Date().toISOString();
+      const deviceId = getDeviceId();
+      const deviceName = getDeviceName();
+      const effectiveRelay = resolveEffectiveRelayUrl();
+
+      // 1. Register or connect this Gmail on the backend Auth Server so it can be accessed anywhere anytime
+      let serverUser = null as Awaited<ReturnType<typeof loginOnServer>>['user'] | null;
+      let recoveryCode: string | undefined;
+      let generatedSecret: string | undefined;
+      let serverStatusMessage = '';
+
+      try {
+        try {
+          const loginRes = await loginOnServer({ email: cleanEmail, password: serverPassword });
+          serverUser = loginRes.user;
+          if (serverUser.passwordWrappedVaultKey && serverUser.vaultSalt) {
+            try {
+              generatedSecret = await unwrapVaultSecretWithCredential(
+                serverUser.passwordWrappedVaultKey,
+                serverPassword,
+                serverUser.vaultSalt
+              );
+            } catch {
+              generatedSecret = generateVaultCredentials().vaultSecret;
+            }
+          }
+        } catch {
+          // Not signed in on server yet — attempt fresh registration
+          const creds = generateVaultCredentials();
+          generatedSecret = creds.vaultSecret;
+          recoveryCode = creds.recoveryCode;
+          const [passwordWrappedVaultKey, recoveryWrappedVaultKey] = await Promise.all([
+            wrapVaultSecretWithCredential(creds.vaultSecret, serverPassword, creds.vaultSalt),
+            wrapVaultSecretWithCredential(
+              creds.vaultSecret,
+              normalizeRecoveryCode(creds.recoveryCode),
+              creds.vaultSalt
+            ),
+          ]);
+          const regRes = await registerOnServer({
+            email: cleanEmail,
+            password: serverPassword,
+            displayName: currentUser.displayName,
+            username: currentUser.username,
+            passwordWrappedVaultKey,
+            recoveryWrappedVaultKey,
+            vaultSalt: creds.vaultSalt,
+          });
+          serverUser = regRes.user;
+        }
+      } catch (srvErr: unknown) {
+        const e = srvErr as { status?: number; code?: string; message?: string };
+        if (e?.status === 409 || e?.code === 'EMAIL_ALREADY_REGISTERED') {
+          return {
+            success: false,
+            error:
+              'This Gmail is already registered on the server with a different password. Enter its Cloud Password or reset it via Forgot Password.',
+          };
+        }
+        // Fallback when server storage (KV_REST_API_URL) or network is offline
+        serverStatusMessage = e?.message || '';
+      }
+
+      if (serverUser && generatedSecret) {
+        const syncKeyHash = await hashSyncSecret(generatedSecret);
+        const existingVault = await db.syncVaults.get(serverUser.vaultId);
+        const vaultRecord = {
+          vaultId: serverUser.vaultId,
+          userId: currentUser.id,
+          syncKeyHash,
+          salt: serverUser.vaultSalt,
+          remoteUrl: effectiveRelay,
+          lastSyncCursor: existingVault?.lastSyncCursor,
+          lastPullCursor: existingVault?.lastPullCursor,
+          createdAt: existingVault?.createdAt || now,
+          lastSyncedAt: existingVault?.lastSyncedAt || '',
+          pairedDevices: existingVault?.pairedDevices || [
+            {
+              deviceId,
+              name: deviceName,
+              pairedAt: now,
+              lastSyncAt: now,
+              isCurrent: true,
+            },
+          ],
+          revokedDeviceIds: existingVault?.revokedDeviceIds || [],
+        };
+        await db.syncVaults.put(vaultRecord);
+        await persistEncryptedVaultSecret(currentUser.id, generatedSecret, params.passphrase);
+
+        const patch: Partial<User> = {
+          email: cleanEmail,
+          serverUserId: serverUser.userId,
+          authProvider: 'gmail',
+          emailVerified: Boolean(params.googleSub || currentUser.emailVerified || serverUser.emailVerified),
+          gmailLinkedAt: now,
+          cloudVaultId: serverUser.vaultId,
+          updatedAt: now,
+          ...(params.googleSub ? { googleSub: params.googleSub } : {}),
+          ...(!currentUser.avatarUrl && params.avatarUrl ? { avatarUrl: params.avatarUrl } : {}),
+        };
+        await db.users.update(currentUser.id, patch);
+        setCurrentUser({ ...currentUser, ...patch });
+        if (recoveryCode) {
+          setPendingRecoveryInfo({ email: cleanEmail, recoveryCode });
+        }
+        await refreshUsers();
+
+        await logAudit({
+          userId: currentUser.id,
+          entityType: 'USER_SETTINGS',
+          entityId: currentUser.id,
+          action: 'UPDATE',
+          details: `Linked Gmail (${cleanEmail}) to anywhere-access cloud account (${serverUser.vaultId})`,
+        });
+
+        let synced = false;
+        let syncMessage = 'Gmail linked to your server account.';
+        try {
+          const syncRes = await executeSync({
+            vault: vaultRecord,
+            secret: generatedSecret,
+            forceFullPush: true,
+          });
+          synced = syncRes.success;
+          syncMessage = syncRes.success
+            ? `Anywhere access active — synced (${syncRes.pushedCount} pushed, ${syncRes.pulledCount} pulled).`
+            : syncRes.error || syncMessage;
+        } catch (syncErr) {
+          syncMessage = (syncErr as Error).message || syncMessage;
+        }
+
+        return {
+          success: true,
+          vaultId: serverUser.vaultId,
+          serverSynced: true,
+          synced,
+          recoveryCode,
+          syncMessage,
+        };
+      }
+
+      // 2. Fallback: Provision local/deterministic Gmail Cloud Vault when server storage is unavailable
       const { vault, vaultId, secret } = await provisionGmailCloudVaultLocal({
         userId: currentUser.id,
         email: cleanEmail,
         localLockPassphrase: params.passphrase,
-        cloudPassphrase: params.passphrase,
+        cloudPassphrase: serverPassword,
       });
 
-      const now = new Date().toISOString();
       const patch: Partial<User> = {
         email: cleanEmail,
         authProvider: 'gmail',
@@ -566,10 +723,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         entityType: 'USER_SETTINGS',
         entityId: currentUser.id,
         action: 'UPDATE',
-        details: `Linked Gmail account (${cleanEmail}) for multi-device cloud vault sync`,
+        details: `Linked Gmail account (${cleanEmail}) locally for cloud vault sync`,
       });
 
-      // 2. Bounded non-blocking cloud push/pull
       const syncResult = await syncGmailCloudVaultBounded({
         vault,
         secret,
@@ -579,11 +735,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const syncMessage = syncResult.success
         ? `Synced to cloud vault (${syncResult.pushedCount} pushed, ${syncResult.pulledCount} pulled).`
-        : syncResult.error || 'Gmail linked locally; attach Upstash/Vercel KV for automatic online sync across devices.';
+        : serverStatusMessage || syncResult.error || 'Gmail linked locally; attach Upstash/Vercel KV for automatic online sync across devices.';
 
       return {
         success: true,
         vaultId,
+        serverSynced: false,
         synced: syncResult.success,
         syncMessage,
       };
@@ -628,6 +785,78 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (!params.passphrase || params.passphrase.length < 8) {
         return { success: false, error: 'Vault passphrase must be at least 8 characters long.' };
+      }
+
+      // Unified Server-Auth First Path (ensures Continue with Gmail & Email Log In share the exact same account everywhere)
+      const pwdPolicy = validatePasswordStrength(params.passphrase);
+      if (pwdPolicy.valid) {
+        try {
+          const loginAttempt = await loginWithEmail({ email: cleanEmail, password: params.passphrase });
+          if (loginAttempt.success && loginAttempt.userId) {
+            if (params.emailVerified || params.googleSub || params.avatarUrl) {
+              await db.users.update(loginAttempt.userId, {
+                authProvider: 'gmail',
+                ...(params.emailVerified || params.googleSub ? { emailVerified: true } : {}),
+                ...(params.googleSub ? { googleSub: params.googleSub } : {}),
+                ...(params.avatarUrl ? { avatarUrl: params.avatarUrl } : {}),
+                updatedAt: new Date().toISOString(),
+              });
+              await refreshUsers();
+            }
+            return {
+              success: true,
+              mode: loginAttempt.pulledCount && loginAttempt.pulledCount > 0 ? 'synced_from_cloud' : 'signed_in',
+              userId: loginAttempt.userId,
+              syncMessage: loginAttempt.syncMessage,
+            };
+          }
+
+          // Server login returned 401: try registering unless email already exists on server with another password
+          const allLocalCheck = await db.users.toArray();
+          const matchedLocalOnly = allLocalCheck.find(
+            (u) => u.email && normalizeEmailAddress(u.email) === cleanEmail && !u.serverUserId
+          );
+
+          if (!matchedLocalOnly) {
+            const regAttempt = await registerWithEmail({
+              email: cleanEmail,
+              password: params.passphrase,
+              displayName: params.displayName?.trim() || undefined,
+            });
+            if (regAttempt.success && regAttempt.userId) {
+              if (params.emailVerified || params.googleSub || params.avatarUrl) {
+                await db.users.update(regAttempt.userId, {
+                  authProvider: 'gmail',
+                  ...(params.emailVerified || params.googleSub ? { emailVerified: true } : {}),
+                  ...(params.googleSub ? { googleSub: params.googleSub } : {}),
+                  ...(params.avatarUrl ? { avatarUrl: params.avatarUrl } : {}),
+                  updatedAt: new Date().toISOString(),
+                });
+                await refreshUsers();
+              }
+              return {
+                success: true,
+                mode: 'created',
+                userId: regAttempt.userId,
+                recoveryCode: regAttempt.recoveryCode,
+                syncMessage: regAttempt.syncMessage,
+              };
+            }
+            if (
+              regAttempt.error &&
+              (regAttempt.error.toLowerCase().includes('already exists') ||
+                regAttempt.error.toLowerCase().includes('log in instead'))
+            ) {
+              return {
+                success: false,
+                error:
+                  'This Gmail account is already registered with a different password. Check your password or use Forgot Password on Log In.',
+              };
+            }
+          }
+        } catch {
+          // Server unreachable / unconfigured — continue to local deterministic Gmail vault fallback cleanly
+        }
       }
 
       const allUsers = await db.users.toArray();

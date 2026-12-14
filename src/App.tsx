@@ -760,6 +760,10 @@ export const App: React.FC = () => {
                   onOpenAddInvestment={() => setInvestmentModalOpen(true)}
                   onOpenTransfer={() => setTransferModalOpen(true)}
                   onOpenAuthModal={(mode) => setAuthModalState({ open: true, mode })}
+                  onOpenLinkGmail={() => {
+                    setSettingsCategory('profile');
+                    setCurrentTab('settings');
+                  }}
                 />
               )}
 
