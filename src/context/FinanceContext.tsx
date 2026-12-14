@@ -232,6 +232,38 @@ interface FinanceContextType {
 
 const FinanceContext = createContext<FinanceContextType | undefined>(undefined);
 
+function assertOwnedRecord<T extends { userId?: string }>(
+  record: T | undefined,
+  activeUserId: string,
+  entityLabel: string
+): T {
+  if (!record || record.userId !== activeUserId) {
+    throw new Error(`${entityLabel} not found or access denied.`);
+  }
+  return record;
+}
+
+function assertPositiveFinite(value: number, fieldLabel: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`${fieldLabel} must be a positive finite amount.`);
+  }
+  return value;
+}
+
+function assertNonNegativeFinite(value: number, fieldLabel: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new Error(`${fieldLabel} cannot be negative.`);
+  }
+  return value;
+}
+
+function sanitizePartialUpdate<T extends Record<string, unknown>>(
+  data: T
+): Omit<T, 'id' | 'userId' | 'createdAt'> {
+  const { id: _id, userId: _uid, createdAt: _created, ...safe } = data;
+  return safe;
+}
+
 export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { currentUser } = useAuth();
   const userId = currentUser?.id || '';
@@ -387,14 +419,17 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     accountNumberMask?: string;
   }) => {
     if (!userId) return;
+    if (!Number.isFinite(data.openingBalancePaise)) {
+      throw new Error('Opening balance must be a valid finite amount.');
+    }
     const now = new Date().toISOString();
     const newWallet: Wallet = {
       id: crypto.randomUUID(),
       userId,
       name: data.name.trim(),
       type: data.type,
-      openingBalancePaise: data.openingBalancePaise,
-      currentBalancePaise: data.openingBalancePaise,
+      openingBalancePaise: Math.round(data.openingBalancePaise),
+      currentBalancePaise: Math.round(data.openingBalancePaise),
       color: data.color || '#6366F1',
       accountNumberMask: data.accountNumberMask,
       isArchived: false,
@@ -415,21 +450,29 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const updateWallet = async (id: string, data: Partial<Wallet>) => {
     if (!userId) return;
-    const old = await db.wallets.get(id);
-    await db.wallets.update(id, { ...data, updatedAt: new Date().toISOString() });
+    const old = assertOwnedRecord(await db.wallets.get(id), userId, 'Wallet');
+    const safeData = sanitizePartialUpdate(data);
+    if (safeData.openingBalancePaise !== undefined && !Number.isFinite(safeData.openingBalancePaise)) {
+      throw new Error('Opening balance must be a valid finite amount.');
+    }
+    if (safeData.currentBalancePaise !== undefined && !Number.isFinite(safeData.currentBalancePaise)) {
+      throw new Error('Current balance must be a valid finite amount.');
+    }
+    await db.wallets.update(id, { ...safeData, updatedAt: new Date().toISOString() });
     await logAudit({
       userId,
       entityType: 'WALLET',
       entityId: id,
       action: 'UPDATE',
-      details: `Updated wallet: ${data.name || old?.name}`,
+      details: `Updated wallet: ${safeData.name || old.name}`,
       previousValue: old,
-      newValue: data,
+      newValue: safeData,
     });
   };
 
   const archiveWallet = async (id: string, isArchived: boolean) => {
     if (!userId) return;
+    assertOwnedRecord(await db.wallets.get(id), userId, 'Wallet');
     await db.wallets.update(id, { isArchived, updatedAt: new Date().toISOString() });
     await logAudit({
       userId,
@@ -443,8 +486,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const toggleAchieveWallet = async (id: string, isAchieved: boolean) => {
     if (!userId) return;
     const now = new Date().toISOString();
-    const wallet = await db.wallets.get(id);
-    if (!wallet) return;
+    const wallet = assertOwnedRecord(await db.wallets.get(id), userId, 'Wallet');
 
     await db.wallets.update(id, {
       isAchieved,
@@ -465,6 +507,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const softDeleteWallet = async (id: string) => {
     if (!userId) return;
+    assertOwnedRecord(await db.wallets.get(id), userId, 'Wallet');
     await db.wallets.update(id, { isDeleted: true, updatedAt: new Date().toISOString() });
     await logAudit({
       userId,
@@ -487,20 +530,20 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     notes?: string;
   }) => {
     if (!userId) return;
+    const amountPaise = Math.round(assertPositiveFinite(data.amountPaise, 'Income amount'));
     const now = new Date().toISOString();
     const txId = crypto.randomUUID();
 
     // In a Dexie transaction to ensure atomic execution
     await db.transaction('rw', [db.transactions, db.wallets, db.auditLogs], async () => {
-      const wallet = await db.wallets.get(data.walletId);
-      if (!wallet) throw new Error('Target wallet not found');
+      const wallet = assertOwnedRecord(await db.wallets.get(data.walletId), userId, 'Target wallet');
 
       // 1. Create transaction record
       const newTx: Transaction = {
         id: txId,
         userId,
         type: 'income',
-        amountPaise: data.amountPaise,
+        amountPaise,
         date: data.date,
         walletId: data.walletId,
         categoryId: data.categoryId,
@@ -515,7 +558,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await db.transactions.add(newTx);
 
       // 2. Increment destination wallet balance
-      const newBalance = wallet.currentBalancePaise + data.amountPaise;
+      const newBalance = wallet.currentBalancePaise + amountPaise;
       await db.wallets.update(data.walletId, {
         currentBalancePaise: newBalance,
         updatedAt: now,
@@ -528,7 +571,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         entityType: 'INCOME',
         entityId: txId,
         action: 'CREATE',
-        details: `Income of ₹${(data.amountPaise / 100).toFixed(2)} added to ${wallet.name} (${data.categoryName})`,
+        details: `Income of ₹${(amountPaise / 100).toFixed(2)} added to ${wallet.name} (${data.categoryName})`,
         newValueJson: JSON.stringify(newTx),
         timestamp: now,
       });
@@ -548,18 +591,18 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     notes?: string;
   }) => {
     if (!userId) return;
+    const amountPaise = Math.round(assertPositiveFinite(data.amountPaise, 'Expense amount'));
     const now = new Date().toISOString();
     const txId = crypto.randomUUID();
 
     await db.transaction('rw', [db.transactions, db.wallets, db.auditLogs], async () => {
-      const wallet = await db.wallets.get(data.walletId);
-      if (!wallet) throw new Error('Source wallet not found');
+      const wallet = assertOwnedRecord(await db.wallets.get(data.walletId), userId, 'Source wallet');
 
       const newTx: Transaction = {
         id: txId,
         userId,
         type: 'expense',
-        amountPaise: data.amountPaise,
+        amountPaise,
         date: data.date,
         walletId: data.walletId,
         categoryId: data.categoryId,
@@ -575,7 +618,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await db.transactions.add(newTx);
 
       // Deduct from wallet
-      const newBalance = wallet.currentBalancePaise - data.amountPaise;
+      const newBalance = wallet.currentBalancePaise - amountPaise;
       await db.wallets.update(data.walletId, {
         currentBalancePaise: newBalance,
         updatedAt: now,
@@ -587,7 +630,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         entityType: 'EXPENSE',
         entityId: txId,
         action: 'CREATE',
-        details: `Expense of ₹${(data.amountPaise / 100).toFixed(2)} spent from ${wallet.name} (${data.categoryName})`,
+        details: `Expense of ₹${(amountPaise / 100).toFixed(2)} spent from ${wallet.name} (${data.categoryName})`,
         newValueJson: JSON.stringify(newTx),
         timestamp: now,
       });
@@ -604,6 +647,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     notes?: string;
   }) => {
     if (!userId) return;
+    const amountPaise = Math.round(assertPositiveFinite(data.amountPaise, 'Transfer amount'));
     if (data.fromWalletId === data.toWalletId) {
       throw new Error('Source and destination wallets cannot be the same');
     }
@@ -611,15 +655,14 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const txId = crypto.randomUUID();
 
     await db.transaction('rw', [db.transactions, db.wallets, db.auditLogs], async () => {
-      const source = await db.wallets.get(data.fromWalletId);
-      const target = await db.wallets.get(data.toWalletId);
-      if (!source || !target) throw new Error('Wallet not found');
+      const source = assertOwnedRecord(await db.wallets.get(data.fromWalletId), userId, 'Source wallet');
+      const target = assertOwnedRecord(await db.wallets.get(data.toWalletId), userId, 'Destination wallet');
 
       const transferTx: Transaction = {
         id: txId,
         userId,
         type: 'transfer',
-        amountPaise: data.amountPaise,
+        amountPaise,
         date: data.date,
         walletId: data.fromWalletId,
         targetWalletId: data.toWalletId,
@@ -634,13 +677,13 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       // Deduct from source
       await db.wallets.update(data.fromWalletId, {
-        currentBalancePaise: source.currentBalancePaise - data.amountPaise,
+        currentBalancePaise: source.currentBalancePaise - amountPaise,
         updatedAt: now,
       });
 
       // Add to destination
       await db.wallets.update(data.toWalletId, {
-        currentBalancePaise: target.currentBalancePaise + data.amountPaise,
+        currentBalancePaise: target.currentBalancePaise + amountPaise,
         updatedAt: now,
       });
 
@@ -650,7 +693,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         entityType: 'TRANSACTION',
         entityId: txId,
         action: 'CREATE',
-        details: `Transferred ₹${(data.amountPaise / 100).toFixed(2)} from ${source.name} to ${target.name}`,
+        details: `Transferred ₹${(amountPaise / 100).toFixed(2)} from ${source.name} to ${target.name}`,
         newValueJson: JSON.stringify(transferTx),
         timestamp: now,
       });
@@ -670,16 +713,20 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     initialSavedPaise?: number;
   }) => {
     if (!userId) return;
+    const targetAmountPaise = Math.round(assertPositiveFinite(data.targetAmountPaise, 'Goal target amount'));
+    const initialPaise = Math.round(assertNonNegativeFinite(data.initialSavedPaise || 0, 'Initial saved amount'));
     const now = new Date().toISOString();
     const todayStr = now.split('T')[0];
-    const initialPaise = Math.max(0, data.initialSavedPaise || 0);
     const goalId = crypto.randomUUID();
 
     await db.transaction('rw', [db.savingsGoals, db.savingsContributions, db.wallets, db.auditLogs], async () => {
       let walletName = '';
       if (initialPaise > 0 && data.primaryWalletId) {
-        const wallet = await db.wallets.get(data.primaryWalletId);
-        if (!wallet) throw new Error('Selected saving wallet not found');
+        const wallet = assertOwnedRecord(
+          await db.wallets.get(data.primaryWalletId),
+          userId,
+          'Selected saving wallet'
+        );
         if (wallet.currentBalancePaise < initialPaise) {
           throw new Error(
             `Insufficient balance in ${wallet.name}. Available: ₹${(wallet.currentBalancePaise / 100).toFixed(2)}`
@@ -709,7 +756,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         id: goalId,
         userId,
         name: data.name.trim(),
-        targetAmountPaise: data.targetAmountPaise,
+        targetAmountPaise,
         initialSavedPaise: initialPaise,
         currentSavedPaise: initialPaise,
         startDate: data.startDate,
@@ -718,7 +765,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         category: data.category?.trim(),
         description: data.description?.trim(),
         primaryWalletId: data.primaryWalletId,
-        status: initialPaise >= data.targetAmountPaise ? 'completed' : 'in_progress',
+        status: initialPaise >= targetAmountPaise ? 'completed' : 'in_progress',
         isDeleted: false,
         createdAt: now,
         updatedAt: now,
@@ -739,16 +786,17 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const updateSavingsGoal = async (id: string, data: Partial<SavingsGoal>) => {
     if (!userId) return;
-    const old = await db.savingsGoals.get(id);
-    await db.savingsGoals.update(id, { ...data, updatedAt: new Date().toISOString() });
+    const old = assertOwnedRecord(await db.savingsGoals.get(id), userId, 'Savings goal');
+    const safeData = sanitizePartialUpdate(data);
+    await db.savingsGoals.update(id, { ...safeData, updatedAt: new Date().toISOString() });
     await logAudit({
       userId,
       entityType: 'SAVINGS_GOAL',
       entityId: id,
       action: 'UPDATE',
-      details: `Updated savings goal: ${data.name || old?.name}`,
+      details: `Updated savings goal: ${safeData.name || old.name}`,
       previousValue: old,
-      newValue: data,
+      newValue: safeData,
     });
   };
 
@@ -760,6 +808,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     notes?: string;
   }) => {
     if (!userId) return;
+    const amountPaise = Math.round(assertNonNegativeFinite(data.amountPaise, 'Allocation transfer amount'));
     const now = new Date().toISOString();
     const todayStr = now.split('T')[0];
 
@@ -767,19 +816,16 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       'rw',
       [db.savingsGoals, db.savingsContributions, db.wallets, db.transactions, db.auditLogs],
       async () => {
-        const goal = await db.savingsGoals.get(data.goalId);
-        const fromWallet = await db.wallets.get(data.fromWalletId);
-        const toWallet = await db.wallets.get(data.toWalletId);
+        const goal = assertOwnedRecord(await db.savingsGoals.get(data.goalId), userId, 'Savings goal');
+        const fromWallet = assertOwnedRecord(await db.wallets.get(data.fromWalletId), userId, 'Current source wallet');
+        const toWallet = assertOwnedRecord(await db.wallets.get(data.toWalletId), userId, 'New destination wallet');
 
-        if (!goal) throw new Error('Savings goal not found');
-        if (!fromWallet) throw new Error('Current source wallet not found');
-        if (!toWallet) throw new Error('New destination wallet not found');
         if (data.fromWalletId === data.toWalletId) {
           throw new Error('Current wallet and new wallet cannot be the same');
         }
 
         // Case 1: Switching associated saving wallet with 0 allocated funds to move
-        if (data.amountPaise <= 0) {
+        if (amountPaise <= 0) {
           await db.savingsGoals.update(data.goalId, {
             primaryWalletId: data.toWalletId,
             updatedAt: now,
@@ -908,6 +954,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     description: string;
   }) => {
     if (!userId) return;
+    const amountPaise = Math.round(assertPositiveFinite(data.amountPaise, 'Contribution amount'));
     const now = new Date().toISOString();
     const contribId = crypto.randomUUID();
     const txId = crypto.randomUUID();
@@ -916,9 +963,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       'rw',
       [db.savingsGoals, db.savingsContributions, db.wallets, db.transactions, db.auditLogs],
       async () => {
-        const goal = await db.savingsGoals.get(data.goalId);
-        const wallet = await db.wallets.get(data.walletId);
-        if (!goal || !wallet) throw new Error('Goal or wallet not found');
+        const goal = assertOwnedRecord(await db.savingsGoals.get(data.goalId), userId, 'Savings goal');
+        const wallet = assertOwnedRecord(await db.wallets.get(data.walletId), userId, 'Wallet');
 
         // 1. Add contribution record
         const contrib: SavingsContribution = {
@@ -926,7 +972,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           userId,
           goalId: data.goalId,
           walletId: data.walletId,
-          amountPaise: data.amountPaise,
+          amountPaise,
           date: data.date,
           description: data.description.trim() || `Contribution to ${goal.name}`,
           isDeleted: false,
@@ -939,7 +985,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           id: txId,
           userId,
           type: 'savings_allocation',
-          amountPaise: data.amountPaise,
+          amountPaise,
           date: data.date,
           walletId: data.walletId,
           referenceId: data.goalId,
@@ -954,12 +1000,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         // 3. Deduct from wallet available balance
         await db.wallets.update(data.walletId, {
-          currentBalancePaise: wallet.currentBalancePaise - data.amountPaise,
+          currentBalancePaise: wallet.currentBalancePaise - amountPaise,
           updatedAt: now,
         });
 
         // 4. Increase goal reserved savings
-        const newGoalSaved = goal.currentSavedPaise + data.amountPaise;
+        const newGoalSaved = goal.currentSavedPaise + amountPaise;
         const isCompleted = newGoalSaved >= goal.targetAmountPaise;
         await db.savingsGoals.update(data.goalId, {
           currentSavedPaise: newGoalSaved,
@@ -973,7 +1019,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           entityType: 'SAVINGS_CONTRIBUTION',
           entityId: contribId,
           action: 'CREATE',
-          details: `Allocated ₹${(data.amountPaise / 100).toFixed(2)} from ${wallet.name} into goal "${goal.name}"`,
+          details: `Allocated ₹${(amountPaise / 100).toFixed(2)} from ${wallet.name} into goal "${goal.name}"`,
           newValueJson: JSON.stringify(contrib),
           timestamp: now,
         });
@@ -989,6 +1035,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     description: string;
   }) => {
     if (!userId) return;
+    const amountPaise = Math.round(assertPositiveFinite(data.amountPaise, 'Withdrawal amount'));
     const now = new Date().toISOString();
     const txId = crypto.randomUUID();
 
@@ -996,10 +1043,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       'rw',
       [db.savingsGoals, db.wallets, db.transactions, db.auditLogs],
       async () => {
-        const goal = await db.savingsGoals.get(data.goalId);
-        const wallet = await db.wallets.get(data.walletId);
-        if (!goal || !wallet) throw new Error('Goal or wallet not found');
-        if (goal.currentSavedPaise < data.amountPaise) {
+        const goal = assertOwnedRecord(await db.savingsGoals.get(data.goalId), userId, 'Savings goal');
+        const wallet = assertOwnedRecord(await db.wallets.get(data.walletId), userId, 'Wallet');
+        if (goal.currentSavedPaise < amountPaise) {
           throw new Error('Withdrawal amount exceeds goal reserved amount');
         }
 
@@ -1008,7 +1054,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           id: txId,
           userId,
           type: 'savings_withdrawal',
-          amountPaise: data.amountPaise,
+          amountPaise,
           date: data.date,
           walletId: data.walletId,
           referenceId: data.goalId,
@@ -1023,13 +1069,13 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         // 2. Return to wallet
         await db.wallets.update(data.walletId, {
-          currentBalancePaise: wallet.currentBalancePaise + data.amountPaise,
+          currentBalancePaise: wallet.currentBalancePaise + amountPaise,
           updatedAt: now,
         });
 
         // 3. Deduct from goal
         await db.savingsGoals.update(data.goalId, {
-          currentSavedPaise: goal.currentSavedPaise - data.amountPaise,
+          currentSavedPaise: goal.currentSavedPaise - amountPaise,
           status: 'in_progress',
           updatedAt: now,
         });
@@ -1040,7 +1086,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           entityType: 'SAVINGS_GOAL',
           entityId: data.goalId,
           action: 'UPDATE',
-          details: `Withdrew ₹${(data.amountPaise / 100).toFixed(2)} from goal "${goal.name}" to ${wallet.name}`,
+          details: `Withdrew ₹${(amountPaise / 100).toFixed(2)} from goal "${goal.name}" to ${wallet.name}`,
           timestamp: now,
         });
       }
@@ -1050,17 +1096,14 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const completeGoal = async (goalId: string, returnRemainderWalletId?: string) => {
     if (!userId) return;
     const now = new Date().toISOString();
-    const goal = await db.savingsGoals.get(goalId);
-    if (!goal) return;
+    const goal = assertOwnedRecord(await db.savingsGoals.get(goalId), userId, 'Savings goal');
 
     if (returnRemainderWalletId && goal.currentSavedPaise > 0) {
-      const wallet = await db.wallets.get(returnRemainderWalletId);
-      if (wallet) {
-        await db.wallets.update(returnRemainderWalletId, {
-          currentBalancePaise: wallet.currentBalancePaise + goal.currentSavedPaise,
-          updatedAt: now,
-        });
-      }
+      const wallet = assertOwnedRecord(await db.wallets.get(returnRemainderWalletId), userId, 'Wallet');
+      await db.wallets.update(returnRemainderWalletId, {
+        currentBalancePaise: wallet.currentBalancePaise + goal.currentSavedPaise,
+        updatedAt: now,
+      });
     }
 
     await db.savingsGoals.update(goalId, {
@@ -1090,19 +1133,21 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     notes?: string;
   }) => {
     if (!userId) return;
+    const quantity = assertPositiveFinite(data.quantity, 'Quantity');
+    const buyPricePerUnitPaise = Math.round(assertPositiveFinite(data.buyPricePerUnitPaise, 'Purchase price'));
+    const chargesPaise = Math.round(assertNonNegativeFinite(data.chargesPaise, 'Brokerage/charges'));
     const now = new Date().toISOString();
     const todayStr = now.split('T')[0];
     const invId = crypto.randomUUID();
     const invTxId = crypto.randomUUID();
-    const totalInvestedPaise = Math.round(data.quantity * data.buyPricePerUnitPaise);
-    const totalOutflowPaise = totalInvestedPaise + data.chargesPaise;
+    const totalInvestedPaise = Math.round(quantity * buyPricePerUnitPaise);
+    const totalOutflowPaise = totalInvestedPaise + chargesPaise;
 
     await db.transaction(
       'rw',
       [db.investments, db.investmentTransactions, db.wallets, db.transactions, db.auditLogs],
       async () => {
-        const wallet = await db.wallets.get(data.walletId);
-        if (!wallet) throw new Error('Funding wallet not found');
+        const wallet = assertOwnedRecord(await db.wallets.get(data.walletId), userId, 'Funding wallet');
 
         const newInvestment: Investment = {
           id: invId,
@@ -1110,11 +1155,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           category: data.category,
           name: data.name.trim(),
           symbol: data.symbol?.toUpperCase().trim(),
-          quantity: data.quantity,
-          averageBuyPricePaise: data.buyPricePerUnitPaise,
+          quantity,
+          averageBuyPricePaise: buyPricePerUnitPaise,
           totalInvestedPaise,
-          currentPricePerUnitPaise: data.buyPricePerUnitPaise,
-          chargesPaise: data.chargesPaise,
+          currentPricePerUnitPaise: buyPricePerUnitPaise,
+          chargesPaise,
           lastPriceUpdate: now,
           metalPurity: data.metalPurity,
           notes: data.notes?.trim(),
@@ -1129,9 +1174,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           userId,
           investmentId: invId,
           type: 'buy',
-          quantity: data.quantity,
-          pricePerUnitPaise: data.buyPricePerUnitPaise,
-          chargesPaise: data.chargesPaise,
+          quantity,
+          pricePerUnitPaise: buyPricePerUnitPaise,
+          chargesPaise,
           totalAmountPaise: totalOutflowPaise,
           walletId: data.walletId,
           date: todayStr,
@@ -1151,7 +1196,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           walletId: data.walletId,
           referenceId: invId,
           paymentMethod: wallet.name,
-          description: `Investment Buy: ${data.name} (${data.quantity} units)`,
+          description: `Investment Buy: ${data.name} (${quantity} units)`,
           isDeleted: false,
           createdAt: now,
           updatedAt: now,
@@ -1169,7 +1214,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           entityType: 'INVESTMENT',
           entityId: invId,
           action: 'CREATE',
-          details: `Purchased ${data.quantity} units of ${data.name} for ₹${(totalOutflowPaise / 100).toFixed(2)}`,
+          details: `Purchased ${quantity} units of ${data.name} for ₹${(totalOutflowPaise / 100).toFixed(2)}`,
           newValueJson: JSON.stringify(newInvestment),
           timestamp: now,
         });
@@ -1186,6 +1231,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     notes?: string;
   }) => {
     if (!userId) return;
+    const quantity = assertPositiveFinite(data.quantity, 'Sell quantity');
+    const sellPricePerUnitPaise = Math.round(assertPositiveFinite(data.sellPricePerUnitPaise, 'Sell price'));
+    const chargesPaise = Math.round(assertNonNegativeFinite(data.chargesPaise, 'Brokerage/charges'));
     const now = new Date().toISOString();
     const todayStr = now.split('T')[0];
 
@@ -1193,14 +1241,16 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       'rw',
       [db.investments, db.investmentTransactions, db.wallets, db.transactions, db.auditLogs],
       async () => {
-        const inv = await db.investments.get(data.investmentId);
-        const wallet = await db.wallets.get(data.destinationWalletId);
-        if (!inv || !wallet) throw new Error('Investment or wallet not found');
-        if (data.quantity > inv.quantity) throw new Error('Cannot sell more than held quantity');
+        const inv = assertOwnedRecord(await db.investments.get(data.investmentId), userId, 'Investment');
+        const wallet = assertOwnedRecord(await db.wallets.get(data.destinationWalletId), userId, 'Destination wallet');
+        if (quantity > inv.quantity) throw new Error('Cannot sell more than held quantity');
 
-        const grossProceedsPaise = Math.round(data.quantity * data.sellPricePerUnitPaise);
-        const netProceedsPaise = grossProceedsPaise - data.chargesPaise;
-        const costOfSoldSharesPaise = Math.round(data.quantity * inv.averageBuyPricePaise);
+        const grossProceedsPaise = Math.round(quantity * sellPricePerUnitPaise);
+        if (chargesPaise > grossProceedsPaise) {
+          throw new Error('Charges cannot exceed gross sale proceeds.');
+        }
+        const netProceedsPaise = grossProceedsPaise - chargesPaise;
+        const costOfSoldSharesPaise = Math.round(quantity * inv.averageBuyPricePaise);
         const realizedProfitPaise = netProceedsPaise - costOfSoldSharesPaise;
 
         const invTx: InvestmentTransaction = {
@@ -1208,9 +1258,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           userId,
           investmentId: data.investmentId,
           type: 'sell',
-          quantity: data.quantity,
-          pricePerUnitPaise: data.sellPricePerUnitPaise,
-          chargesPaise: data.chargesPaise,
+          quantity,
+          pricePerUnitPaise: sellPricePerUnitPaise,
+          chargesPaise,
           totalAmountPaise: netProceedsPaise,
           realizedProfitPaise,
           walletId: data.destinationWalletId,
@@ -1231,7 +1281,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           walletId: data.destinationWalletId,
           referenceId: data.investmentId,
           paymentMethod: wallet.name,
-          description: `Investment Sold: ${inv.name} (${data.quantity} units, Realized P&L: ₹${(realizedProfitPaise / 100).toFixed(2)})`,
+          description: `Investment Sold: ${inv.name} (${quantity} units, Realized P&L: ₹${(realizedProfitPaise / 100).toFixed(2)})`,
           isDeleted: false,
           createdAt: now,
           updatedAt: now,
@@ -1244,7 +1294,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
 
         // Update remaining investment holdings
-        const remainingQuantity = inv.quantity - data.quantity;
+        const remainingQuantity = inv.quantity - quantity;
         if (remainingQuantity <= 0.00001) {
           await db.investments.update(data.investmentId, {
             quantity: 0,
@@ -1266,7 +1316,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           entityType: 'INVESTMENT',
           entityId: data.investmentId,
           action: 'UPDATE',
-          details: `Sold ${data.quantity} units of ${inv.name}. Realized P&L: ₹${(realizedProfitPaise / 100).toFixed(2)}`,
+          details: `Sold ${quantity} units of ${inv.name}. Realized P&L: ₹${(realizedProfitPaise / 100).toFixed(2)}`,
           timestamp: now,
         });
       }
@@ -1275,12 +1325,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const updateInvestmentPrice = async (investmentId: string, newPricePerUnitPaise: number) => {
     if (!userId) return;
+    const validatedPrice = Math.round(assertPositiveFinite(newPricePerUnitPaise, 'Market price'));
     const now = new Date().toISOString();
-    const inv = await db.investments.get(investmentId);
-    if (!inv) return;
+    const inv = assertOwnedRecord(await db.investments.get(investmentId), userId, 'Investment');
 
     await db.investments.update(investmentId, {
-      currentPricePerUnitPaise: newPricePerUnitPaise,
+      currentPricePerUnitPaise: validatedPrice,
       lastPriceUpdate: now,
       updatedAt: now,
     });
@@ -1290,7 +1340,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       entityType: 'INVESTMENT',
       entityId: investmentId,
       action: 'UPDATE',
-      details: `Updated price for ${inv.name} to ₹${(newPricePerUnitPaise / 100).toFixed(2)}/unit`,
+      details: `Updated price for ${inv.name} to ₹${(validatedPrice / 100).toFixed(2)}/unit`,
     });
   };
 
@@ -1315,6 +1365,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     notes?: string;
   }) => {
     if (!userId) return;
+    const amountPaise = Math.round(assertPositiveFinite(data.amountPaise, 'Recharge/bill amount'));
     const now = new Date().toISOString();
     const recId = crypto.randomUUID();
     const txId = crypto.randomUUID();
@@ -1323,8 +1374,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       'rw',
       [db.rechargeRecords, db.transactions, db.wallets, db.auditLogs],
       async () => {
-        const wallet = await db.wallets.get(data.walletId);
-        if (!wallet) throw new Error('Source wallet not found');
+        const wallet = assertOwnedRecord(await db.wallets.get(data.walletId), userId, 'Source wallet');
 
         const record: RechargeRecord = {
           id: recId,
@@ -1450,6 +1500,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     notes?: string;
   }) => {
     if (!userId) return;
+    const quantityLitres = assertPositiveFinite(data.quantityLitres, 'Fuel quantity');
+    const totalAmountPaise = Math.round(assertPositiveFinite(data.totalAmountPaise, 'Fuel total amount'));
+    const pricePerLitrePaise = Math.round(assertNonNegativeFinite(data.pricePerLitrePaise, 'Fuel rate'));
     const now = new Date().toISOString();
     const fuelId = crypto.randomUUID();
     const txId = crypto.randomUUID();
@@ -1458,9 +1511,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       'rw',
       [db.fuelRecords, db.vehicles, db.transactions, db.wallets, db.auditLogs],
       async () => {
-        const vehicle = await db.vehicles.get(data.vehicleId);
-        const wallet = await db.wallets.get(data.walletId);
-        if (!vehicle || !wallet) throw new Error('Vehicle or wallet not found');
+        const vehicle = assertOwnedRecord(await db.vehicles.get(data.vehicleId), userId, 'Vehicle');
+        const wallet = assertOwnedRecord(await db.wallets.get(data.walletId), userId, 'Wallet');
 
         const fuelRecord: FuelRecord = {
           id: fuelId,
@@ -1535,12 +1587,14 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     notes?: string;
   }) => {
     if (!userId) return;
+    const amountPaise = Math.round(assertPositiveFinite(data.amountPaise, 'Recurring expense amount'));
+    assertOwnedRecord(await db.wallets.get(data.walletId), userId, 'Wallet');
     const now = new Date().toISOString();
     const item: RecurringExpense = {
       id: crypto.randomUUID(),
       userId,
       title: data.title.trim(),
-      amountPaise: data.amountPaise,
+      amountPaise,
       frequency: data.frequency,
       category: data.category,
       subCategory: data.subCategory,
@@ -1574,11 +1628,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       'rw',
       [db.recurringExpenses, db.wallets, db.transactions, db.auditLogs],
       async () => {
-        const item = await db.recurringExpenses.get(recurringId);
-        if (!item || !item.isActive) throw new Error('Recurring rule not active or not found');
+        const item = assertOwnedRecord(await db.recurringExpenses.get(recurringId), userId, 'Recurring rule');
+        if (!item.isActive) throw new Error('Recurring rule not active or not found');
 
-        const wallet = await db.wallets.get(item.walletId);
-        if (!wallet) throw new Error('Associated wallet not found');
+        const wallet = assertOwnedRecord(await db.wallets.get(item.walletId), userId, 'Associated wallet');
 
         // Prevent duplicate processing on same date
         if (item.lastProcessedDate === todayStr) {
@@ -1640,6 +1693,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const toggleRecurringActive = async (recurringId: string, isActive: boolean) => {
     if (!userId) return;
+    assertOwnedRecord(await db.recurringExpenses.get(recurringId), userId, 'Recurring rule');
     await db.recurringExpenses.update(recurringId, { isActive, updatedAt: new Date().toISOString() });
     await logAudit({
       userId,
@@ -1703,10 +1757,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     await db.transaction('rw', [db.transactions, db.wallets, db.auditLogs], async () => {
       const tx = await db.transactions.get(id);
-      if (!tx || tx.isDeleted) return;
+      if (!tx || tx.userId !== userId || tx.isDeleted) return;
 
       const wallet = await db.wallets.get(tx.walletId);
-      if (wallet) {
+      if (wallet && wallet.userId === userId) {
         // Rollback balance effect
         let newBalance = wallet.currentBalancePaise;
         if (tx.type === 'income') {
@@ -1715,7 +1769,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           newBalance += tx.amountPaise; // Refund the debited expense
         } else if (tx.type === 'transfer' && tx.targetWalletId) {
           const targetWallet = await db.wallets.get(tx.targetWalletId);
-          if (targetWallet) {
+          if (targetWallet && targetWallet.userId === userId) {
             newBalance += tx.amountPaise; // Refund source
             await db.wallets.update(tx.targetWalletId, {
               currentBalancePaise: targetWallet.currentBalancePaise - tx.amountPaise,
@@ -1755,10 +1809,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     await db.transaction('rw', [db.transactions, db.wallets, db.auditLogs], async () => {
       const tx = await db.transactions.get(id);
-      if (!tx || !tx.isDeleted) return;
+      if (!tx || tx.userId !== userId || !tx.isDeleted) return;
 
       const wallet = await db.wallets.get(tx.walletId);
-      if (wallet) {
+      if (wallet && wallet.userId === userId) {
         let newBalance = wallet.currentBalancePaise;
         if (tx.type === 'income') {
           newBalance += tx.amountPaise;
@@ -1766,7 +1820,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           newBalance -= tx.amountPaise;
         } else if (tx.type === 'transfer' && tx.targetWalletId) {
           const targetWallet = await db.wallets.get(tx.targetWalletId);
-          if (targetWallet) {
+          if (targetWallet && targetWallet.userId === userId) {
             newBalance -= tx.amountPaise;
             await db.wallets.update(tx.targetWalletId, {
               currentBalancePaise: targetWallet.currentBalancePaise + tx.amountPaise,
@@ -1800,31 +1854,38 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const permanentDeleteTransaction = async (id: string) => {
     if (!userId) return;
-    const tx = await db.transactions.get(id);
+    const tx = assertOwnedRecord(await db.transactions.get(id), userId, 'Transaction');
     await db.transactions.delete(id);
     await logAudit({
       userId,
       entityType: 'TRANSACTION',
       entityId: id,
       action: 'DELETE',
-      details: `Permanently removed transaction: ${tx?.description || id}`,
+      details: `Permanently removed transaction: ${tx.description || id}`,
     });
   };
 
-  const softDeleteRecord = async (
-    entityType: 'goal' | 'investment' | 'recharge' | 'fuel' | 'recurring' | 'vehicle' | 'wallet' | 'audit',
-    id: string
-  ) => {
+  type DeletableEntity = 'goal' | 'investment' | 'recharge' | 'fuel' | 'recurring' | 'vehicle' | 'wallet' | 'audit';
+  const getEntityTable = (entityType: DeletableEntity) => {
+    const map: Record<DeletableEntity, { get: (k: string) => Promise<{ userId?: string } | undefined>; update: (k: string, changes: Record<string, any>) => Promise<unknown>; delete: (k: string) => Promise<void>; hasDeletedAt: boolean }> = {
+      goal: { get: (k) => db.savingsGoals.get(k), update: (k, c) => db.savingsGoals.update(k, c), delete: (k) => db.savingsGoals.delete(k), hasDeletedAt: true },
+      investment: { get: (k) => db.investments.get(k), update: (k, c) => db.investments.update(k, c), delete: (k) => db.investments.delete(k), hasDeletedAt: true },
+      recharge: { get: (k) => db.rechargeRecords.get(k), update: (k, c) => db.rechargeRecords.update(k, c), delete: (k) => db.rechargeRecords.delete(k), hasDeletedAt: true },
+      fuel: { get: (k) => db.fuelRecords.get(k), update: (k, c) => db.fuelRecords.update(k, c), delete: (k) => db.fuelRecords.delete(k), hasDeletedAt: false },
+      recurring: { get: (k) => db.recurringExpenses.get(k), update: (k, c) => db.recurringExpenses.update(k, c), delete: (k) => db.recurringExpenses.delete(k), hasDeletedAt: false },
+      vehicle: { get: (k) => db.vehicles.get(k), update: (k, c) => db.vehicles.update(k, c), delete: (k) => db.vehicles.delete(k), hasDeletedAt: false },
+      wallet: { get: (k) => db.wallets.get(k), update: (k, c) => db.wallets.update(k, c), delete: (k) => db.wallets.delete(k), hasDeletedAt: false },
+      audit: { get: (k) => db.auditLogs.get(k), update: (k, c) => db.auditLogs.update(k, c), delete: (k) => db.auditLogs.delete(k), hasDeletedAt: true },
+    };
+    return map[entityType];
+  };
+
+  const softDeleteRecord = async (entityType: DeletableEntity, id: string) => {
     if (!userId) return;
     const now = new Date().toISOString();
-    if (entityType === 'goal') await db.savingsGoals.update(id, { isDeleted: true, deletedAt: now, updatedAt: now });
-    if (entityType === 'investment') await db.investments.update(id, { isDeleted: true, deletedAt: now, updatedAt: now });
-    if (entityType === 'recharge') await db.rechargeRecords.update(id, { isDeleted: true, deletedAt: now, updatedAt: now });
-    if (entityType === 'fuel') await db.fuelRecords.update(id, { isDeleted: true, updatedAt: now });
-    if (entityType === 'recurring') await db.recurringExpenses.update(id, { isDeleted: true, updatedAt: now });
-    if (entityType === 'vehicle') await db.vehicles.update(id, { isDeleted: true, updatedAt: now });
-    if (entityType === 'wallet') await db.wallets.update(id, { isDeleted: true, updatedAt: now });
-    if (entityType === 'audit') await db.auditLogs.update(id, { isDeleted: true, deletedAt: now, updatedAt: now });
+    const tbl = getEntityTable(entityType);
+    assertOwnedRecord(await tbl.get(id), userId, entityType);
+    await tbl.update(id, tbl.hasDeletedAt ? { isDeleted: true, deletedAt: now, updatedAt: now } : { isDeleted: true, updatedAt: now });
 
     if (entityType !== 'audit') {
       await logAudit({
@@ -1837,20 +1898,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  const restoreRecord = async (
-    entityType: 'goal' | 'investment' | 'recharge' | 'fuel' | 'recurring' | 'vehicle' | 'wallet' | 'audit',
-    id: string
-  ) => {
+  const restoreRecord = async (entityType: DeletableEntity, id: string) => {
     if (!userId) return;
     const now = new Date().toISOString();
-    if (entityType === 'goal') await db.savingsGoals.update(id, { isDeleted: false, deletedAt: undefined, updatedAt: now });
-    if (entityType === 'investment') await db.investments.update(id, { isDeleted: false, deletedAt: undefined, updatedAt: now });
-    if (entityType === 'recharge') await db.rechargeRecords.update(id, { isDeleted: false, deletedAt: undefined, updatedAt: now });
-    if (entityType === 'fuel') await db.fuelRecords.update(id, { isDeleted: false, updatedAt: now });
-    if (entityType === 'recurring') await db.recurringExpenses.update(id, { isDeleted: false, updatedAt: now });
-    if (entityType === 'vehicle') await db.vehicles.update(id, { isDeleted: false, updatedAt: now });
-    if (entityType === 'wallet') await db.wallets.update(id, { isDeleted: false, updatedAt: now });
-    if (entityType === 'audit') await db.auditLogs.update(id, { isDeleted: false, deletedAt: undefined, updatedAt: now });
+    const tbl = getEntityTable(entityType);
+    assertOwnedRecord(await tbl.get(id), userId, entityType);
+    await tbl.update(id, tbl.hasDeletedAt ? { isDeleted: false, deletedAt: undefined, updatedAt: now } : { isDeleted: false, updatedAt: now });
 
     if (entityType !== 'audit') {
       await logAudit({
@@ -1863,19 +1916,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  const permanentDeleteRecord = async (
-    entityType: 'goal' | 'investment' | 'recharge' | 'fuel' | 'recurring' | 'vehicle' | 'wallet' | 'audit',
-    id: string
-  ) => {
+  const permanentDeleteRecord = async (entityType: DeletableEntity, id: string) => {
     if (!userId) return;
-    if (entityType === 'goal') await db.savingsGoals.delete(id);
-    if (entityType === 'investment') await db.investments.delete(id);
-    if (entityType === 'recharge') await db.rechargeRecords.delete(id);
-    if (entityType === 'fuel') await db.fuelRecords.delete(id);
-    if (entityType === 'recurring') await db.recurringExpenses.delete(id);
-    if (entityType === 'vehicle') await db.vehicles.delete(id);
-    if (entityType === 'wallet') await db.wallets.delete(id);
-    if (entityType === 'audit') await db.auditLogs.delete(id);
+    const tbl = getEntityTable(entityType);
+    assertOwnedRecord(await tbl.get(id), userId, entityType);
+    await tbl.delete(id);
 
     if (entityType !== 'audit') {
       await logAudit({

@@ -34,6 +34,18 @@ export const VAULT_TTL_SECONDS = 14 * 24 * 60 * 60; // 14 days
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_MAX_REQ_PER_WINDOW = 60;
 
+const FORBIDDEN_VAULT_IDS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  'tolocalestring',
+]);
+
 const memoryRateBuckets = new Map<string, { windowStart: number; count: number }>();
 
 export function getUpstashConfig(env: Record<string, string | undefined> = process.env): UpstashConfig | null {
@@ -44,7 +56,50 @@ export function getUpstashConfig(env: Record<string, string | undefined> = proce
 }
 
 export function isValidVaultId(vaultId: string): boolean {
-  return /^[a-zA-Z0-9_-]{8,128}$/.test(vaultId);
+  if (typeof vaultId !== 'string') return false;
+  if (!/^[a-zA-Z0-9_-]{8,128}$/.test(vaultId)) return false;
+  return !FORBIDDEN_VAULT_IDS.has(vaultId.toLowerCase());
+}
+
+export function isValidSyncAuthHeader(token: string | null): token is string {
+  return typeof token === 'string' && /^[a-f0-9]{32,128}$/i.test(token.trim());
+}
+
+export async function hashSyncAuthToken(token: string): Promise<string> {
+  const bytes = new TextEncoder().encode(token.trim());
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function constantTimeEqualHex(a: string, b: string): boolean {
+  const maxLen = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i++) {
+    const ca = i < a.length ? a.charCodeAt(i) : 0;
+    const cb = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= ca ^ cb;
+  }
+  return diff === 0;
+}
+
+export function extractClientIp(request: Request): string {
+  const vercelIp = request.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim();
+  if (vercelIp) return vercelIp.slice(0, 64);
+
+  const cfIp = request.headers.get('cf-connecting-ip')?.trim();
+  if (cfIp) return cfIp.slice(0, 64);
+
+  const realIp = request.headers.get('x-real-ip')?.trim();
+  if (realIp) return realIp.slice(0, 64);
+
+  const xff = request.headers.get('x-forwarded-for');
+  if (xff) {
+    const parts = xff.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1].slice(0, 64);
+  }
+  return 'unknown';
 }
 
 export function isRateLimited(bucketKey: string, nowMs = Date.now()): boolean {
@@ -89,8 +144,8 @@ export function buildCorsHeaders(request: Request, env: Record<string, string | 
   );
 
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-Client-Device, Accept',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Client-Device, X-Sync-Auth, Accept',
     'Access-Control-Max-Age': '86400',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
@@ -123,6 +178,7 @@ export function buildCorsHeaders(request: Request, env: Record<string, string | 
 
     if (allow) {
       headers['Access-Control-Allow-Origin'] = origin;
+      headers['Access-Control-Allow-Credentials'] = 'true';
       headers['Vary'] = 'Origin';
     }
   }
@@ -157,7 +213,7 @@ function isQuotaErrorText(msg: string): boolean {
   );
 }
 
-async function runRedisCommand(
+export async function runRedisCommand(
   config: UpstashConfig,
   command: unknown[],
   fetchImpl: typeof fetch = fetch
@@ -187,7 +243,7 @@ async function runRedisCommand(
   return data?.result;
 }
 
-async function runRedisPipeline(
+export async function runRedisPipeline(
   config: UpstashConfig,
   commands: unknown[][],
   fetchImpl: typeof fetch = fetch
@@ -230,6 +286,58 @@ export class RelayQuotaError extends Error {
   }
 }
 
+export class RelayUnauthorizedError extends Error {
+  constructor(message = 'Invalid or missing vault sync authorization token.') {
+    super(message);
+    this.name = 'RelayUnauthorizedError';
+  }
+}
+
+export async function checkDistributedRateLimit(params: {
+  config: UpstashConfig;
+  bucketKey: string;
+  fetchImpl?: typeof fetch;
+}): Promise<boolean> {
+  const { config, bucketKey, fetchImpl = fetch } = params;
+  const rlKey = `pf:rl:${bucketKey}`;
+  const count = Number((await runRedisCommand(config, ['INCR', rlKey], fetchImpl)) || 0);
+  if (count === 1 || count % 50 === 0) {
+    await runRedisCommand(config, ['EXPIRE', rlKey, '60'], fetchImpl);
+  }
+  return count > RATE_MAX_REQ_PER_WINDOW;
+}
+
+export async function verifyAndBindPushAuth(params: {
+  config: UpstashConfig;
+  vaultId: string;
+  authToken: string;
+  fetchImpl?: typeof fetch;
+}): Promise<void> {
+  const { config, vaultId, authToken, fetchImpl = fetch } = params;
+  const authKey = `pf:auth:${vaultId}`;
+  const candidateHash = await hashSyncAuthToken(authToken);
+
+  const existingHash = await runRedisCommand(config, ['GET', authKey], fetchImpl);
+  if (typeof existingHash === 'string' && existingHash.length > 0) {
+    if (!constantTimeEqualHex(existingHash, candidateHash)) {
+      throw new RelayUnauthorizedError();
+    }
+    return;
+  }
+
+  const claimRes = await runRedisCommand(
+    config,
+    ['SET', authKey, candidateHash, 'NX', 'EX', String(VAULT_TTL_SECONDS)],
+    fetchImpl
+  );
+  if (claimRes === 'OK') return;
+
+  const afterRaceHash = await runRedisCommand(config, ['GET', authKey], fetchImpl);
+  if (typeof afterRaceHash !== 'string' || !constantTimeEqualHex(afterRaceHash, candidateHash)) {
+    throw new RelayUnauthorizedError();
+  }
+}
+
 export async function pushVaultEnvelope(params: {
   config: UpstashConfig;
   vaultId: string;
@@ -239,9 +347,8 @@ export async function pushVaultEnvelope(params: {
   const { config, vaultId, envelope, fetchImpl = fetch } = params;
   const listKey = `pf:vault:${vaultId}`;
   const seqKey = `pf:seq:${vaultId}`;
+  const authKey = `pf:auth:${vaultId}`;
 
-  // Increment monotonic server sequence + inspect tail briefly?
-  // Using INCR in the same pipeline keeps push at 1 single HTTP round-trip!
   const seqResult = await runRedisCommand(config, ['INCR', seqKey], fetchImpl);
   const serverSeq = Number(seqResult) || Date.now();
   const storedRecord: RelayEnvelopeRecord = {
@@ -257,6 +364,7 @@ export async function pushVaultEnvelope(params: {
       ['LTRIM', listKey, String(-MAX_ENVELOPES_PER_VAULT), '-1'],
       ['EXPIRE', listKey, String(VAULT_TTL_SECONDS)],
       ['EXPIRE', seqKey, String(VAULT_TTL_SECONDS)],
+      ['EXPIRE', authKey, String(VAULT_TTL_SECONDS)],
     ],
     fetchImpl
   );
@@ -267,15 +375,38 @@ export async function pushVaultEnvelope(params: {
 export async function pullVaultEnvelopes(params: {
   config: UpstashConfig;
   vaultId: string;
+  authToken?: string;
   since?: string;
   fetchImpl?: typeof fetch;
 }): Promise<{ envelopes: RelayEnvelopeRecord[]; latestCursor: string }> {
-  const { config, vaultId, since = '', fetchImpl = fetch } = params;
+  const { config, vaultId, authToken, since = '', fetchImpl = fetch } = params;
   const listKey = `pf:vault:${vaultId}`;
+  const authKey = `pf:auth:${vaultId}`;
 
-  // Single Redis command regardless of how many envelopes exist (<= MAX_ENVELOPES_PER_VAULT)
-  const rawList = await runRedisCommand(config, ['LRANGE', listKey, '0', '-1'], fetchImpl);
+  // Fetch bound auth hash + bounded vault envelope list in a single atomic pipeline round-trip
+  const pipelineRes = await runRedisPipeline(
+    config,
+    [
+      ['GET', authKey],
+      ['LRANGE', listKey, '0', '-1'],
+    ],
+    fetchImpl
+  );
+
+  const boundHash = pipelineRes[0]?.result;
+  if (typeof boundHash === 'string' && boundHash.length > 0) {
+    if (!authToken) throw new RelayUnauthorizedError();
+    const candidateHash = await hashSyncAuthToken(authToken);
+    if (!constantTimeEqualHex(boundHash, candidateHash)) {
+      throw new RelayUnauthorizedError();
+    }
+  }
+
+  const rawList = pipelineRes[1]?.result;
   const items = Array.isArray(rawList) ? rawList : [];
+  if (!boundHash && items.length > 0) {
+    throw new RelayUnauthorizedError();
+  }
 
   const parsed: RelayEnvelopeRecord[] = [];
   for (const raw of items) {

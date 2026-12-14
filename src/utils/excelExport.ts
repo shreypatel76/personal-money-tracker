@@ -5,7 +5,28 @@
  * summary total rows, and decimal-safe formatting.
  */
 
-function escapeXml(unsafe: unknown): string {
+const FORMULA_TRIGGER_RE = /^[\u0000-\u0020]*[=+\-@\t\r]/;
+
+export function sanitizeSpreadsheetFormulaCell(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  const str = String(value);
+  if (str === '-') return str;
+  if (FORMULA_TRIGGER_RE.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
+export function escapeCsvCell(value: unknown): string {
+  if (value === null || value === undefined) return '""';
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : '0';
+  }
+  const safe = sanitizeSpreadsheetFormulaCell(value).replace(/"/g, '""');
+  return `"${safe}"`;
+}
+
+export function escapeXml(unsafe: unknown): string {
   if (unsafe === null || unsafe === undefined) return '';
   const str = String(unsafe);
   return str
@@ -167,13 +188,14 @@ export function generateSpreadsheetML(
         if (val === null || val === undefined || val === '') {
           dataRows += '  <Cell><Data ss:Type="String">-</Data></Cell>\n';
         } else if (col.type === 'Number') {
-          const num = typeof val === 'number' ? val : parseFloat(val) || 0;
+          const parsed = typeof val === 'number' ? val : parseFloat(val);
+          const num = Number.isFinite(parsed) ? parsed : 0;
           if (colTotals[col.key] !== undefined) {
             colTotals[col.key] += num;
           }
           dataRows += `  <Cell><Data ss:Type="Number">${num}</Data></Cell>\n`;
         } else {
-          dataRows += `  <Cell><Data ss:Type="String">${escapeXml(val)}</Data></Cell>\n`;
+          dataRows += `  <Cell><Data ss:Type="String">${escapeXml(sanitizeSpreadsheetFormulaCell(val))}</Data></Cell>\n`;
         }
       }
       dataRows += '</Row>\n';

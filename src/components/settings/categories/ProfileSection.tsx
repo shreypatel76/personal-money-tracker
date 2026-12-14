@@ -1,8 +1,9 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../../../context/AuthContext';
 import { SettingsSection } from '../SettingsSection';
 import { SettingsRow } from '../SettingsRow';
 import { IsoIcon } from '../../../ui';
+import { LinkGmailCard } from '../../GmailAuthPanel';
 import {
   User,
   Camera,
@@ -27,6 +28,12 @@ export const ProfileSection: React.FC = () => {
   const [showSignoutConfirm, setShowSignoutConfirm] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    if (currentUser?.email !== undefined) {
+      setEmail(currentUser.email || '');
+    }
+  }, [currentUser?.email]);
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusMsg(null);
@@ -49,18 +56,71 @@ export const ProfileSection: React.FC = () => {
     }
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const isValidRasterImageSignature = (bytes: Uint8Array): 'image/png' | 'image/jpeg' | 'image/webp' | null => {
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (
+      bytes.length >= 8 &&
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a
+    ) {
+      return 'image/png';
+    }
+    // JPEG: FF D8 FF
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return 'image/jpeg';
+    }
+    // WebP: RIFF....WEBP
+    if (
+      bytes.length >= 12 &&
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    ) {
+      return 'image/webp';
+    }
+    return null;
+  };
+
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     if (file.size > 2 * 1024 * 1024) {
       setStatusMsg({ type: 'error', text: 'Image file size must be less than 2MB.' });
+      e.target.value = '';
+      return;
+    }
+
+    const allowedTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
+    const headerBytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    const detectedMime = isValidRasterImageSignature(headerBytes);
+    if (!allowedTypes.has(file.type) || !detectedMime) {
+      setStatusMsg({
+        type: 'error',
+        text: 'Only PNG, JPEG, or WebP raster images are permitted for profile avatars.',
+      });
+      e.target.value = '';
       return;
     }
 
     const reader = new FileReader();
     reader.onloadend = async () => {
       const dataUri = reader.result as string;
+      if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUri)) {
+        setStatusMsg({ type: 'error', text: 'Invalid encoded image payload.' });
+        return;
+      }
       await updateAvatar(dataUri);
       setStatusMsg({ type: 'success', text: 'Profile photo updated.' });
     };
@@ -133,7 +193,7 @@ export const ProfileSection: React.FC = () => {
               type="file"
               ref={fileInputRef}
               onChange={handleImageUpload}
-              accept="image/*"
+              accept="image/png,image/jpeg,image/webp"
               className="hidden"
             />
           </div>
@@ -166,7 +226,15 @@ export const ProfileSection: React.FC = () => {
         </div>
       </SettingsSection>
 
-      {/* 2. Personal Credentials & Edit Form */}
+      {/* 2. Gmail Multi-Device Login & Cloud Vault Link */}
+      <SettingsSection
+        title="Gmail Account & Anywhere Access"
+        description="Connect Gmail to sign in with Continue with Gmail from any device"
+      >
+        <LinkGmailCard onStatus={setStatusMsg} />
+      </SettingsSection>
+
+      {/* 3. Personal Credentials & Edit Form */}
       <SettingsSection
         title="Display Name & Contact"
         description="Used to identify reports and transaction approvals"

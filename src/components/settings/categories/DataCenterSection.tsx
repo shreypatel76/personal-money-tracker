@@ -2,14 +2,21 @@ import React, { useState } from 'react';
 import { useAuth } from '../../../context/AuthContext';
 import { useFinance } from '../../../context/FinanceContext';
 import { db } from '../../../db';
-import { encryptData, decryptData } from '../../../services/crypto';
+import { encryptData } from '../../../services/crypto';
+import {
+  isEncryptedBackupText,
+  parseAndValidateBackupPayload,
+  restoreBackupIntoUser,
+} from '../../../services/backupRestore';
 import { logAudit } from '../../../services/auditLogger';
 import { SettingsSection } from '../SettingsSection';
 import { SettingsRow } from '../SettingsRow';
 import { SettingsToggle } from '../SettingsToggle';
 import { SettingsSegmentedControl } from '../SettingsSegmentedControl';
 import { DevicePairingModal } from '../../modals/DevicePairingModal';
+import { QrCodeSvg } from '../../QrCodeSvg';
 import {
+  escapeCsvCell,
   generateSpreadsheetML,
   downloadSpreadsheetFile,
   ExcelSheetData,
@@ -88,6 +95,7 @@ export const DataCenterSection: React.FC = () => {
     qrText: string;
     dataUrl: string;
     svg: string;
+    qrPayload: string;
   } | null>(null);
 
   // Device Pairing Modal State
@@ -544,13 +552,25 @@ export const DataCenterSection: React.FC = () => {
         return;
       }
 
+      const rawUserRecord = await db.users.get(currentUser.id);
+      const safeUserMeta = rawUserRecord
+        ? {
+            id: rawUserRecord.id,
+            username: rawUserRecord.username,
+            displayName: rawUserRecord.displayName,
+            email: rawUserRecord.email,
+            avatarUrl: rawUserRecord.avatarUrl,
+            createdAt: rawUserRecord.createdAt,
+          }
+        : undefined;
+
       const fullData = {
         app: 'PersonalFinance',
         version: '1.0.0',
         format: 'pf-master-ledger-v1',
         exportedAt: new Date().toISOString(),
         userId: currentUser.id,
-        user: await db.users.get(currentUser.id),
+        user: safeUserMeta,
         settings: await db.settings.get(currentUser.id),
         wallets: await db.wallets.where('userId').equals(currentUser.id).toArray(),
         transactions: await db.transactions.where('userId').equals(currentUser.id).toArray(),
@@ -612,13 +632,13 @@ export const DataCenterSection: React.FC = () => {
     const rows = active.map((t) => {
       const w = wallets.find((wal) => wal.id === t.walletId);
       return [
-        `"${t.date}"`,
-        `"${t.type}"`,
-        (t.amountPaise / 100).toFixed(2),
-        `"${(t.description || '').replace(/"/g, '""')}"`,
-        `"${(t.categoryName || '').replace(/"/g, '""')}"`,
-        `"${(w?.name || '').replace(/"/g, '""')}"`,
-        `"${t.paymentMethod}"`,
+        escapeCsvCell(t.date),
+        escapeCsvCell(t.type),
+        escapeCsvCell((t.amountPaise / 100).toFixed(2)),
+        escapeCsvCell(t.description || ''),
+        escapeCsvCell(t.categoryName || ''),
+        escapeCsvCell(w?.name || ''),
+        escapeCsvCell(t.paymentMethod || ''),
       ].join(',');
     });
     const csvContent = [headers.join(','), ...rows].join('\n');
@@ -638,7 +658,7 @@ export const DataCenterSection: React.FC = () => {
     if (!file || !currentUser) return;
     try {
       const text = await file.text();
-      const isEnc = file.name.endsWith('.pfenc') || text.includes('"algorithm": "AES-GCM-256"');
+      const isEnc = isEncryptedBackupText(text, file.name);
       setRestoreContent(text);
       setRestoreIsEncrypted(isEnc);
       setRestorePassphrase('');
@@ -654,59 +674,15 @@ export const DataCenterSection: React.FC = () => {
     if (!restoreContent || !currentUser) return;
     try {
       setStatusMsg(null);
-      let rawJson = restoreContent;
-      if (restoreIsEncrypted) {
-        if (!restorePassphrase.trim()) {
-          setStatusMsg({ type: 'error', text: 'Enter the decryption passphrase for this .pfenc backup.' });
-          return;
-        }
-        rawJson = await decryptData(restoreContent, restorePassphrase.trim());
-      }
-
-      const data = JSON.parse(rawJson);
-      if (!data.app || data.app !== 'PersonalFinance' || !Array.isArray(data.wallets) || !Array.isArray(data.transactions)) {
-        throw new Error('Invalid backup file: Unrecognized application signature or missing core tables.');
-      }
-
-      await db.transaction(
-        'rw',
-        [
-          db.wallets,
-          db.transactions,
-          db.incomeCategories,
-          db.expenseCategories,
-          db.savingsGoals,
-          db.savingsContributions,
-          db.investments,
-          db.investmentTransactions,
-          db.rechargeRecords,
-          db.vehicles,
-          db.fuelRecords,
-          db.recurringExpenses,
-          db.auditLogs,
-        ],
-        async () => {
-          if (data.wallets?.length) await db.wallets.bulkPut(data.wallets);
-          if (data.transactions?.length) await db.transactions.bulkPut(data.transactions);
-          if (data.incomeCategories?.length) await db.incomeCategories.bulkPut(data.incomeCategories);
-          if (data.expenseCategories?.length) await db.expenseCategories.bulkPut(data.expenseCategories);
-          if (data.savingsGoals?.length) await db.savingsGoals.bulkPut(data.savingsGoals);
-          if (data.savingsContributions?.length) await db.savingsContributions.bulkPut(data.savingsContributions);
-          if (data.investments?.length) await db.investments.bulkPut(data.investments);
-          if (data.investmentTransactions?.length) await db.investmentTransactions.bulkPut(data.investmentTransactions);
-          if (data.rechargeRecords?.length) await db.rechargeRecords.bulkPut(data.rechargeRecords);
-          if (data.vehicles?.length) await db.vehicles.bulkPut(data.vehicles);
-          if (data.fuelRecords?.length) await db.fuelRecords.bulkPut(data.fuelRecords);
-          if (data.recurringExpenses?.length) await db.recurringExpenses.bulkPut(data.recurringExpenses);
-        }
+      const validated = await parseAndValidateBackupPayload(
+        restoreContent,
+        currentUser.id,
+        restoreIsEncrypted ? restorePassphrase : undefined
       );
-
-      await logAudit({
+      await restoreBackupIntoUser({
         userId: currentUser.id,
-        entityType: 'USER_SETTINGS',
-        entityId: currentUser.id,
-        action: 'RESTORE',
-        details: `Restored database from ${restoreIsEncrypted ? '.pfenc encrypted' : '.json'} backup file`,
+        validated,
+        isEncrypted: restoreIsEncrypted,
       });
 
       setShowRestoreModal(false);
@@ -1195,7 +1171,7 @@ export const DataCenterSection: React.FC = () => {
 
             {/* Render Vector SVG QR */}
             <div className="p-3 bg-white rounded-[22px] shadow-inner inline-block mx-auto border border-black/10">
-              <div dangerouslySetInnerHTML={{ __html: phoneQrPayloadResult.svg }} />
+              <QrCodeSvg value={phoneQrPayloadResult.qrPayload} size={240} />
             </div>
 
             {/* Quick Actions */}

@@ -4,10 +4,11 @@
  * for navigation to guarantee 100% offline functionality.
  */
 
-const CACHE_NAME = 'personal-finance-shell-v6';
+const CACHE_NAME = 'personal-finance-shell-v8';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
+  '/prepaint.js',
   '/manifest.json',
   '/favicon.ico',
   '/favicon.png',

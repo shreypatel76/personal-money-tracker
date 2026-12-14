@@ -3,6 +3,7 @@ import { Modal } from '../Modal';
 import { useFinance } from '../../context/FinanceContext';
 import { rupeesToPaise } from '../../services/currency';
 import type { Wallet, WalletType } from '../../types';
+import { playConfirmationSound } from '../../utils/soundEffects';
 
 interface WalletModalProps {
   isOpen: boolean;
@@ -87,6 +88,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({ isOpen, onClose, walle
         });
       }
 
+      playConfirmationSound();
       onClose();
     } catch (err: unknown) {
       setError((err as Error).message || (walletToEdit ? 'Failed to update wallet' : 'Failed to create wallet'));

@@ -3,6 +3,7 @@ import { Modal } from '../Modal';
 import { useFinance } from '../../context/FinanceContext';
 import { rupeesToPaise } from '../../services/currency';
 import type { InvestmentCategory } from '../../types';
+import { playTransactionSuccessSound } from '../../utils/soundEffects';
 
 interface InvestmentModalProps {
   isOpen: boolean;
@@ -45,12 +46,16 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({ isOpen, onClos
       setError('Please provide an asset/stock name.');
       return;
     }
-    if (qtyNum <= 0) {
+    if (qtyNum <= 0 || !Number.isFinite(qtyNum)) {
       setError('Quantity must be greater than zero.');
       return;
     }
     if (pricePaise <= 0) {
       setError('Purchase price per unit must be greater than zero.');
+      return;
+    }
+    if (chargesPaise < 0) {
+      setError('Brokerage/charges cannot be negative.');
       return;
     }
     if (!walletId) {
@@ -71,6 +76,8 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({ isOpen, onClos
         metalPurity: category === 'gold' || category === 'silver' ? metalPurity : undefined,
         notes,
       });
+
+      playTransactionSuccessSound();
 
       setName('');
       setSymbol('');

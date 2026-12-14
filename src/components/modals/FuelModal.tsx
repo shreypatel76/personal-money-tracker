@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Modal } from '../Modal';
 import { useFinance } from '../../context/FinanceContext';
 import { rupeesToPaise } from '../../services/currency';
+import { playExpenseAddedSound } from '../../utils/soundEffects';
 
 interface FuelModalProps {
   isOpen: boolean;
@@ -107,6 +108,8 @@ export const FuelModal: React.FC<FuelModalProps> = ({ isOpen, onClose }) => {
         paymentMethod,
         notes,
       });
+
+      playExpenseAddedSound();
 
       setQuantityLitres('');
       setTotalAmount('');

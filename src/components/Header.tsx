@@ -47,6 +47,7 @@ interface HeaderProps {
   onOpenAddExpense?: () => void;
   onOpenTransfer?: () => void;
   onOpenAddInvestment?: () => void;
+  onOpenAuthModal?: (mode: 'signup' | 'login') => void;
 }
 
 const tabTitles: Record<NavigationTab, { title: string; subtitle: string }> = {
@@ -98,6 +99,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAddExpense,
   onOpenTransfer,
   onOpenAddInvestment,
+  onOpenAuthModal,
 }) => {
   const { currentUser, lockApp, logout } = useAuth();
   const { theme, setTheme } = useTheme();
@@ -159,6 +161,18 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Right Actions */}
       <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        {currentUser?.isGuest && onOpenAuthModal && (
+          <button
+            type="button"
+            onClick={() => onOpenAuthModal('signup')}
+            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25 text-xs font-bold transition-all"
+            title="Guest mode: Sign up or log in to save & sync across devices"
+          >
+            <span>Guest</span>
+            <span className="hidden sm:inline">• Sign Up to Save</span>
+          </button>
+        )}
+
         {/* Global Search / Command Palette */}
         {onOpenPalette && (
           <button

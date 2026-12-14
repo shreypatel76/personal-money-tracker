@@ -29,6 +29,7 @@ import { useFinance } from '../context/FinanceContext';
 import { AuthScreen } from './AuthScreen';
 import {
   isSoundEnabled,
+  playConfirmationSound,
   playOceanEnterSound,
   setSoundEnabled,
 } from '../utils/soundEffects';
@@ -37,6 +38,7 @@ import type { ParsedPairingPayload } from '../services/vaultManager';
 
 export interface LandingPageProps {
   onEnterApp: (targetTab?: NavigationTab, settingsSection?: 'offline') => void;
+  onEnterGuest?: (targetTab?: NavigationTab) => void;
   onOpenPairingPayload?: (payload: ParsedPairingPayload) => void;
 }
 
@@ -222,15 +224,18 @@ const EclipseHorizonBackdrop: React.FC<{ isReduced: boolean; refs: BackdropRefs 
 
 export const LandingPage: React.FC<LandingPageProps> = ({
   onEnterApp,
+  onEnterGuest,
   onOpenPairingPayload,
 }) => {
-  const { currentUser, usersList, lockApp, logout } = useAuth();
+  const { currentUser, usersList, lockApp, logout, updateSettings } = useAuth();
   const { summary, wallets, transactions, savingsGoals } = useFinance();
   const isReduced = useReducedMotion();
 
   const [soundOn, setSoundOn] = useState<boolean>(() => isSoundEnabled());
   const [centerMode, setCenterMode] = useState<'card' | 'auth'>('card');
+  const [authTab, setAuthTab] = useState<'signup' | 'login'>('signup');
   const [openPairInAuth, setOpenPairInAuth] = useState(false);
+  const [pendingTargetTab, setPendingTargetTab] = useState<NavigationTab>('dashboard');
   const [preselectedUserId, setPreselectedUserId] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [isShowcaseRevealed, setIsShowcaseRevealed] = useState<boolean>(() => isReduced);
@@ -517,26 +522,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     []
   );
 
-  // Live metrics when signed in; curated preview metrics before sign-in
+  // Live metrics only when authenticated; never render fake numbers or balances to unauthenticated visitors
   const preview = useMemo(() => {
     if (!currentUser) {
-      return {
-        isLive: false,
-        userLabel: 'PREVIEW',
-        walletsCount: 4,
-        totalBalancePaise: 52373420,
-        incomePaise: 8450000,
-        expensePaise: 3128000,
-        goalSavedPaise: 12500000,
-        goalTargetPaise: 18500000,
-        goalTitle: 'Emergency Vault',
-        goalPct: 68,
-        cashPaise: 23044300,
-        investedPaise: 29329100,
-        cashPct: 44,
-        investPct: 56,
-        trendLabel: '+12.4%',
-      };
+      return null;
     }
 
     const activeWallets = wallets.filter((w) => !w.isDeleted && !w.isArchived);
@@ -581,14 +570,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   }, [currentUser, summary, wallets, savingsGoals]);
 
   const animatedBalancePaise = useAnimatedPaise(
-    preview.totalBalancePaise,
-    isShowcaseRevealed,
+    preview?.totalBalancePaise ?? 0,
+    Boolean(preview) && isShowcaseRevealed,
     isReduced
   );
 
   const sparkPath = useMemo(() => {
     if (!currentUser) {
-      return 'M4 24 L22 19 L40 21 L58 12 L76 15 L94 7 L112 10';
+      return '';
     }
     const pts: number[] = [];
     const now = new Date();
@@ -628,12 +617,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       return;
     }
 
+    setPendingTargetTab(tab);
     if (settingsSection === 'offline') {
       setOpenPairInAuth(true);
+      setAuthTab('login');
       setAuthNotice('Paste your PF2 pairing code below to connect this device.');
     } else {
       setOpenPairInAuth(false);
-      setAuthNotice(label ? `Sign in or create a profile to open ${label}.` : null);
+      setAuthTab(usersList.length > 0 ? 'login' : 'signup');
+      setAuthNotice(
+        label
+          ? `Sign up or log in to open ${label} — your financial data stays private and syncs across devices.`
+          : 'Sign up or log in to save and sync your data across all devices.'
+      );
     }
     setCenterMode('auth');
     scrollToShowcase();
@@ -725,7 +721,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="flex items-center gap-2 flex-shrink-0">
               <button
                 type="button"
-                onClick={() => setSoundEnabled(!soundOn)}
+                onClick={() => {
+                  const next = !soundOn;
+                  setSoundEnabled(next);
+                  if (currentUser) {
+                    void updateSettings({ soundEnabled: next });
+                  }
+                  if (next) {
+                    playConfirmationSound();
+                  }
+                }}
                 title={soundOn ? 'Mute UI sounds' : 'Enable UI sounds'}
                 aria-label={soundOn ? 'Mute UI sounds' : 'Enable UI sounds'}
                 className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/[0.06] hover:bg-white/[0.13] border border-white/[0.1] text-slate-300 hover:text-white transition-colors"
@@ -748,7 +753,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.1] hover:bg-white/[0.16] border border-white/[0.15] text-white text-xs font-semibold transition-all"
                 >
                   <Eye className="h-3.5 w-3.5" />
-                  <span>Show Live Card</span>
+                  <span>{currentUser ? 'Show Live Card' : 'Show Features'}</span>
                 </button>
               ) : (
                 <button
@@ -758,14 +763,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       handleNavigateTarget('dashboard', 'Dashboard');
                     } else {
                       setOpenPairInAuth(false);
-                      setAuthNotice(null);
+                      setAuthTab('signup');
+                      setAuthNotice('Create a free encrypted account or switch to Log In.');
                       setCenterMode('auth');
                       scrollToShowcase();
                     }
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-semibold shadow-md shadow-[#0071E3]/30 transition-all active:scale-95"
                 >
-                  <span>{currentUser ? 'Open Dashboard' : 'Start / Sign In'}</span>
+                  <span>{currentUser ? 'Open Dashboard' : 'Sign Up / Log In'}</span>
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               )}
@@ -802,75 +808,81 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div
               ref={heroStageRef}
               aria-hidden={!isHeroInteractive}
-              className={`absolute inset-y-0 inset-x-4 sm:inset-x-6 flex flex-col items-center justify-center text-center will-change-transform ${
+              className={`absolute inset-y-0 inset-x-3 sm:inset-x-6 flex flex-col items-center justify-center text-center will-change-transform z-20 ${
                 isHeroInteractive ? 'pointer-events-auto' : 'pointer-events-none'
               }`}
               style={{ opacity: 1 }}
             >
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.06] border border-white/[0.12] backdrop-blur-xl text-[11px] font-semibold text-sky-200/90 mb-4">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-live-pulse" />
-                <span>Local-First • E2E Encrypted Ledger</span>
-              </div>
+              {/* Crisp high-contrast backdrop shield so quote never blends into the bright eclipse horizon glow */}
+              <div className="w-full max-w-2xl mx-auto px-5 py-6 sm:px-9 sm:py-8 rounded-[28px] bg-[#040712]/80 backdrop-blur-xl border border-white/[0.15] shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.08] border border-white/[0.16] text-[11px] font-semibold text-sky-200 mb-4">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-live-pulse" />
+                  <span>Encrypted Multi-Device Personal Finance</span>
+                </div>
 
-              <h1 className="text-4xl sm:text-6xl font-semibold tracking-[-0.03em] leading-[1.04] max-w-2xl">
-                <span
-                  className="animate-wipe-reveal block text-white"
-                  style={{ animationDelay: '120ms' }}
-                >
-                  Take Control
-                </span>
-                <span
-                  className="animate-wipe-reveal block bg-gradient-to-r from-white via-[#D8B4FE] to-[#60A5FA] bg-clip-text text-transparent pb-1"
-                  style={{ animationDelay: '340ms' }}
-                >
-                  for your Finances
-                </span>
-              </h1>
-
-              <p
-                className="animate-fade-up text-xs sm:text-sm text-slate-300/85 max-w-md mx-auto leading-relaxed mt-3"
-                style={{ animationDelay: '520ms', animationFillMode: 'both' }}
-              >
-                Offline-first wealth tracking with glossy-matte card stacks, smart analytics, and
-                encrypted LAN sync.
-              </p>
-
-              <div
-                className="animate-fade-up flex flex-wrap items-center justify-center gap-2.5 pt-5"
-                style={{ animationDelay: '640ms', animationFillMode: 'both' }}
-              >
-                <button
-                  type="button"
-                  onClick={scrollToShowcase}
-                  className="group inline-flex items-center gap-2.5 pl-4 pr-2 py-2 rounded-full bg-[#090C18]/85 hover:bg-[#13192D]/95 border border-white/25 backdrop-blur-xl text-xs font-semibold text-white shadow-[0_10px_30px_-8px_rgba(59,130,246,0.5),inset_0_1px_0_rgba(255,255,255,0.22)] transition-all active:scale-95"
-                >
-                  <span>{currentUser ? 'Explore Your Vault' : 'Explore Live Overview'}</span>
-                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#070B19] transition-transform group-hover:translate-y-0.5">
-                    <ArrowDown className="h-3.5 w-3.5 stroke-[2.4]" />
+                <h1 className="text-3xl min-[380px]:text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-[-0.025em] leading-[1.08] max-w-2xl mx-auto [text-shadow:0_2px_20px_rgba(0,0,0,0.92)]">
+                  <span
+                    className="animate-wipe-reveal block text-white"
+                    style={{ animationDelay: '120ms' }}
+                  >
+                    Take control of
                   </span>
-                </button>
+                  <span
+                    className="animate-wipe-reveal block text-[#93C5FD] mt-1 pb-1"
+                    style={{ animationDelay: '340ms' }}
+                  >
+                    your finances
+                  </span>
+                </h1>
 
-                <button
-                  type="button"
-                  onClick={() => handleNavigateTarget('settings', 'Pair Device', 'offline')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.14] backdrop-blur-xl text-xs font-semibold text-slate-200 transition-all active:scale-95"
+                <p
+                  className="animate-fade-up text-xs sm:text-base text-slate-200 max-w-lg mx-auto leading-relaxed mt-3 font-medium"
+                  style={{ animationDelay: '520ms', animationFillMode: 'both' }}
                 >
-                  <NavPairIcon className="h-3.5 w-3.5 text-sky-300" />
-                  <span>Pair Phone</span>
-                </button>
+                  Track income, expenses, wallets, investments, and savings goals in one private workspace — synchronized cleanly across your devices.
+                </p>
+
+                <div
+                  className="animate-fade-up flex flex-wrap items-center justify-center gap-2.5 pt-5"
+                  style={{ animationDelay: '640ms', animationFillMode: 'both' }}
+                >
+                  <button
+                    type="button"
+                    onClick={scrollToShowcase}
+                    className="group inline-flex items-center gap-2.5 pl-4 pr-2 py-2.5 min-h-[44px] rounded-full bg-[#0071E3] hover:bg-[#0077ED] border border-white/25 text-xs sm:text-sm font-semibold text-white shadow-[0_10px_30px_-8px_rgba(0,113,227,0.65)] transition-all active:scale-95"
+                  >
+                    <span>{currentUser ? 'Open Your Overview' : 'Get Started Free'}</span>
+                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#070B19] transition-transform group-hover:translate-y-0.5">
+                      <ArrowDown className="h-3.5 w-3.5 stroke-[2.4]" />
+                    </span>
+                  </button>
+
+                  {!currentUser && onEnterGuest && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playOceanEnterSound();
+                        onEnterGuest('dashboard');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.2] text-xs font-semibold text-slate-100 transition-all active:scale-95"
+                    >
+                      <span>Explore as Guest</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Scroll Cue at bottom of initial stage */}
               <div
                 ref={scrollCueRef}
-                className="mt-10 sm:mt-14 flex flex-col items-center gap-2"
+                className="mt-6 sm:mt-10 flex flex-col items-center gap-2"
               >
                 <button
                   type="button"
                   onClick={scrollToShowcase}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium text-slate-300/80 hover:text-white transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium text-slate-200 hover:text-white transition-colors bg-black/40 border border-white/10"
                 >
-                  <span>Scroll down to unmerge horizon &amp; reveal finances</span>
+                  <span>Scroll down to explore features &amp; sign up</span>
                   <ArrowDown className="h-3 w-3 animate-bounce" />
                 </button>
                 <div className="w-28 h-[2px] rounded-full bg-white/[0.12] overflow-hidden">
@@ -888,7 +900,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div
             ref={showcaseStageRef}
             aria-hidden={!isShowcaseRevealed}
-            className={`w-full max-h-[calc(100dvh-6.25rem)] overflow-y-auto no-scrollbar py-2 flex flex-col justify-center will-change-transform ${
+            className={`w-full max-h-[calc(100dvh-6.25rem)] overflow-y-auto no-scrollbar py-2 flex flex-col will-change-transform ${
               isShowcaseRevealed ? 'pointer-events-auto' : 'pointer-events-none'
             }`}
             style={{
@@ -899,90 +911,128 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             {/* ─── Symmetrical 3-Column Floating Stage (Receding Wings + Focal Center) ── */}
             <section
               aria-label="Interactive showcase and quick unlock"
-              className="grid grid-cols-2 lg:grid-cols-12 gap-2.5 sm:gap-3.5 lg:gap-4 items-center max-w-5xl w-full mx-auto"
+              className="my-auto grid grid-cols-2 lg:grid-cols-12 gap-2.5 sm:gap-3.5 lg:gap-4 items-center max-w-5xl w-full mx-auto"
             >
-              {/* LEFT WING: Expenses Report + Saving Budget */}
+              {/* LEFT WING: Live user widgets when signed in, or clean non-dummy feature cards before sign-up */}
               <div
                 ref={leftWingRef}
                 className="relative z-10 col-span-2 grid grid-cols-2 lg:grid-cols-1 gap-2.5 lg:space-y-3 lg:gap-0 order-2 lg:order-1 lg:col-span-3 will-change-transform"
               >
-                {/* Expenses Report */}
-                <div
-                  role="button"
-                  tabIndex={isShowcaseRevealed ? 0 : -1}
-                  onClick={() => handleNavigateTarget('expense', 'Expenses')}
-                  onKeyDown={(e) => e.key === 'Enter' && handleNavigateTarget('expense', 'Expenses')}
-                  className="ocean-glossy-matte rounded-2xl p-3 sm:p-3.5 opacity-90 hover:opacity-100 cursor-pointer transition-all hover:-translate-y-0.5"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[10.5px] font-semibold text-slate-300">Expenses Report</span>
-                    <NavExpenseIcon className="h-3.5 w-3.5 text-rose-300" />
-                  </div>
-                  <div className="pf-amount text-sm sm:text-base font-bold text-white tabular-nums mt-1">
-                    {formatCurrency(preview.expensePaise, { showPaise: false })}
-                  </div>
-                  <svg viewBox="0 0 116 30" className="h-5 sm:h-6 w-full mt-1" fill="none">
-                    <path
-                      d={sparkPath}
-                      pathLength={1}
-                      stroke="#93C5FD"
-                      strokeWidth="1.9"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeDasharray={1}
-                      strokeDashoffset={isShowcaseRevealed ? 0 : 1}
-                      style={{
-                        transition: isReduced
-                          ? 'none'
-                          : 'stroke-dashoffset 1150ms cubic-bezier(0.16, 1, 0.3, 1) 140ms',
-                      }}
-                    />
-                  </svg>
-                </div>
-
-                {/* Saving Goals / Budget Card */}
-                <div
-                  role="button"
-                  tabIndex={isShowcaseRevealed ? 0 : -1}
-                  onClick={() => handleNavigateTarget('savings_goals', 'Savings Goals')}
-                  onKeyDown={(e) =>
-                    e.key === 'Enter' && handleNavigateTarget('savings_goals', 'Savings Goals')
-                  }
-                  className="ocean-glossy-matte rounded-2xl p-3 sm:p-3.5 opacity-90 hover:opacity-100 cursor-pointer transition-all hover:-translate-y-0.5"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[10.5px] font-semibold text-slate-300">Saving Budget</span>
-                    <span className="text-[10.5px] font-bold text-sky-300 tabular-nums">
-                      {preview.goalPct}%
-                    </span>
-                  </div>
-                  <div className="pf-amount text-sm sm:text-base font-bold text-white tabular-nums mt-1">
-                    {formatCurrency(preview.goalSavedPaise, { showPaise: false })}
-                  </div>
-                  <div className="h-1.5 w-full rounded-full bg-white/[0.1] mt-2 overflow-hidden">
+                {preview ? (
+                  <>
+                    {/* Live Expenses Report */}
                     <div
-                      className="h-full rounded-full bg-gradient-to-r from-[#3B82F6] to-[#C084FC]"
-                      style={{
-                        width: isShowcaseRevealed
-                          ? `${Math.min(100, Math.max(8, preview.goalPct))}%`
-                          : '0%',
-                        transition: isReduced
-                          ? 'none'
-                          : 'width 1150ms cubic-bezier(0.16, 1, 0.3, 1) 180ms',
-                      }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1.5">
-                    <span className="truncate">{preview.goalTitle}</span>
-                    <span>{currentMonthLabel.split(' ')[0]}</span>
-                  </div>
-                </div>
+                      role="button"
+                      tabIndex={isShowcaseRevealed ? 0 : -1}
+                      onClick={() => handleNavigateTarget('expense', 'Expenses')}
+                      onKeyDown={(e) => e.key === 'Enter' && handleNavigateTarget('expense', 'Expenses')}
+                      className="ocean-glossy-matte rounded-2xl p-3 sm:p-3.5 opacity-95 hover:opacity-100 cursor-pointer transition-all hover:-translate-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10.5px] font-semibold text-slate-200">Expenses Report</span>
+                        <NavExpenseIcon className="h-3.5 w-3.5 text-rose-300" />
+                      </div>
+                      <div className="pf-amount text-sm sm:text-base font-bold text-white tabular-nums mt-1">
+                        {formatCurrency(preview.expensePaise, { showPaise: false })}
+                      </div>
+                      <svg viewBox="0 0 116 30" className="h-5 sm:h-6 w-full mt-1" fill="none">
+                        <path
+                          d={sparkPath}
+                          pathLength={1}
+                          stroke="#93C5FD"
+                          strokeWidth="1.9"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeDasharray={1}
+                          strokeDashoffset={isShowcaseRevealed ? 0 : 1}
+                          style={{
+                            transition: isReduced
+                              ? 'none'
+                              : 'stroke-dashoffset 1150ms cubic-bezier(0.16, 1, 0.3, 1) 140ms',
+                          }}
+                        />
+                      </svg>
+                    </div>
+
+                    {/* Live Saving Goals Card */}
+                    <div
+                      role="button"
+                      tabIndex={isShowcaseRevealed ? 0 : -1}
+                      onClick={() => handleNavigateTarget('savings_goals', 'Savings Goals')}
+                      onKeyDown={(e) =>
+                        e.key === 'Enter' && handleNavigateTarget('savings_goals', 'Savings Goals')
+                      }
+                      className="ocean-glossy-matte rounded-2xl p-3 sm:p-3.5 opacity-95 hover:opacity-100 cursor-pointer transition-all hover:-translate-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10.5px] font-semibold text-slate-200">Saving Budget</span>
+                        <span className="text-[10.5px] font-bold text-sky-300 tabular-nums">
+                          {preview.goalPct}%
+                        </span>
+                      </div>
+                      <div className="pf-amount text-sm sm:text-base font-bold text-white tabular-nums mt-1">
+                        {formatCurrency(preview.goalSavedPaise, { showPaise: false })}
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-white/[0.1] mt-2 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-[#3B82F6] to-[#C084FC]"
+                          style={{
+                            width: isShowcaseRevealed
+                              ? `${Math.min(100, Math.max(8, preview.goalPct))}%`
+                              : '0%',
+                            transition: isReduced
+                              ? 'none'
+                              : 'width 1150ms cubic-bezier(0.16, 1, 0.3, 1) 180ms',
+                          }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1.5">
+                        <span className="truncate">{preview.goalTitle}</span>
+                        <span>{currentMonthLabel.split(' ')[0]}</span>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {/* Feature Highlight 1: Zero dummy figures */}
+                    <button
+                      type="button"
+                      tabIndex={isShowcaseRevealed ? 0 : -1}
+                      onClick={() => handleNavigateTarget('expense', 'Income & Expense Tracking')}
+                      className="ocean-glossy-matte rounded-2xl p-3.5 text-left opacity-95 hover:opacity-100 transition-all hover:-translate-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-bold text-white">Cashflow &amp; QuickSheet</span>
+                        <NavExpenseIcon className="h-4 w-4 text-rose-300" />
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed mt-1.5">
+                        Record income &amp; expenses in seconds with math keypad, categories, and audit history.
+                      </p>
+                    </button>
+
+                    {/* Feature Highlight 2: Zero dummy figures */}
+                    <button
+                      type="button"
+                      tabIndex={isShowcaseRevealed ? 0 : -1}
+                      onClick={() => handleNavigateTarget('savings_goals', 'Savings Goals & Budgets')}
+                      className="ocean-glossy-matte rounded-2xl p-3.5 text-left opacity-95 hover:opacity-100 transition-all hover:-translate-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-bold text-white">Budgets &amp; Savings Goals</span>
+                        <NavAnalyticsIcon className="h-4 w-4 text-sky-300" />
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed mt-1.5">
+                        Track category spending caps, recurring EMIs, and goal milestones privately.
+                      </p>
+                    </button>
+                  </>
+                )}
               </div>
 
-              {/* CENTER FOCAL STAGE: 3D Tilting Glossy-Matte Hero Card OR Combined Login Enclave */}
+              {/* CENTER FOCAL STAGE: Live Balance Card (signed in), Clean Onboarding CTA (guest), or Sign Up / Log In Auth */}
               <div
                 ref={centerStageRef}
-                className="relative z-20 col-span-2 order-1 lg:order-2 lg:col-span-6 w-full max-w-[430px] mx-auto will-change-transform"
+                className="relative z-20 col-span-2 order-1 lg:order-2 lg:col-span-6 w-full max-w-[440px] mx-auto will-change-transform"
               >
                 {centerMode === 'auth' && !currentUser ? (
                   <div>
@@ -994,16 +1044,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     <AuthScreen
                       embedded={true}
                       initialShowPair={openPairInAuth}
-                      initialSelectedUserId={preselectedUserId}
+                      initialMode={authTab}
+                      onEnterGuest={
+                        onEnterGuest
+                          ? () => {
+                              playOceanEnterSound();
+                              onEnterGuest(pendingTargetTab);
+                            }
+                          : undefined
+                      }
                       onOpenPairingPayload={onOpenPairingPayload}
                       onAuthSuccess={() => {
                         playOceanEnterSound();
-                        onEnterApp('dashboard');
+                        onEnterApp(pendingTargetTab || 'dashboard');
                       }}
                     />
                   </div>
-                ) : (
-                  /* Iconic Floating 3D Balance Card Hovering Between the Unmerged Half-Circles */
+                ) : preview ? (
+                  /* Authenticated User Live Balance Card */
                   <div
                     ref={heroCardRef}
                     onMouseMove={handleCardMouseMove}
@@ -1018,65 +1076,43 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       WebkitBackdropFilter: 'saturate(180%) blur(24px)',
                     }}
                   >
-                    {/* Cursor-reactive Specular Glow Inside Glossy-Matte Glass */}
                     <div
                       ref={cardGlareRef}
                       aria-hidden="true"
                       className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300"
                     />
-
-                    {/* Top Specular Edge Bevel */}
                     <div
                       aria-hidden="true"
                       className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-white/50 to-transparent"
                     />
 
                     <div className="relative z-10 space-y-3.5 sm:space-y-4">
-                      {/* Card Header Row */}
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
                           <span className="text-xs font-semibold text-slate-200">Total Balance</span>
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.1] border border-white/15 text-[10px] font-semibold text-sky-200">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-live-pulse" />
-                            {preview.isLive ? preview.userLabel : 'Live Preview'}
+                            {preview.userLabel}
                           </span>
                         </div>
 
                         <button
                           type="button"
                           tabIndex={isShowcaseRevealed ? 0 : -1}
-                          onClick={() => {
-                            if (currentUser) {
-                              handleNavigateTarget('dashboard', 'Dashboard');
-                            } else {
-                              setOpenPairInAuth(false);
-                              setCenterMode('auth');
-                            }
-                          }}
+                          onClick={() => handleNavigateTarget('dashboard', 'Dashboard')}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.12] hover:bg-white/[0.2] border border-white/20 text-[10.5px] font-semibold text-white transition-colors"
                         >
-                          {currentUser ? (
-                            <>
-                              <span>Dashboard</span>
-                              <ArrowRight className="w-3 h-3" />
-                            </>
-                          ) : (
-                            <>
-                              <KeyRound className="w-3 h-3 text-sky-300" />
-                              <span>Unlock Vault</span>
-                            </>
-                          )}
+                          <span>Dashboard</span>
+                          <ArrowRight className="w-3 h-3" />
                         </button>
                       </div>
 
-                      {/* Animated Counting Balance Figure */}
                       <div className="flex items-center gap-2">
                         <div className="pf-amount text-2xl sm:text-[36px] font-extrabold tracking-tight text-white leading-none tabular-nums">
                           {formatCurrency(animatedBalancePaise)}
                         </div>
                       </div>
 
-                      {/* Two Glossy-Matte Inner Sub-Cards (Income & Expense) */}
                       <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
                         <div
                           role="button"
@@ -1114,86 +1150,209 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </div>
                     </div>
                   </div>
+                ) : (
+                  /* Clean Onboarding Call-To-Action Card for New Visitors (Zero Dummy Financial Data) */
+                  <div
+                    ref={heroCardRef}
+                    onMouseMove={handleCardMouseMove}
+                    onMouseLeave={handleCardMouseLeave}
+                    className="tilt-card relative rounded-[24px] p-5 sm:p-6 overflow-hidden border border-white/25 shadow-[0_28px_60px_-14px_rgba(37,99,235,0.58),inset_0_1px_0_rgba(255,255,255,0.3)]"
+                    style={{
+                      background:
+                        'linear-gradient(155deg, rgba(8, 12, 26, 0.9) 0%, rgba(18, 28, 66, 0.85) 55%, rgba(28, 30, 82, 0.85) 100%)',
+                      backdropFilter: 'saturate(180%) blur(24px)',
+                      WebkitBackdropFilter: 'saturate(180%) blur(24px)',
+                    }}
+                  >
+                    <div
+                      ref={cardGlareRef}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300"
+                    />
+                    <div className="relative z-10 space-y-4 text-center sm:text-left">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-[10.5px] font-bold text-emerald-300">
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          Start Your Private Ledger
+                        </span>
+                        <span className="text-[10.5px] font-semibold text-sky-200">
+                          Zero Dummy Numbers
+                        </span>
+                      </div>
+
+                      <div>
+                        <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
+                          Your finances, synced safely across devices
+                        </h2>
+                        <p className="text-xs text-slate-300 leading-relaxed mt-1.5">
+                          Sign up with your email to save wallets, income, expenses, budgets, and sound preferences across every phone and laptop.
+                        </p>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                        <button
+                          type="button"
+                          tabIndex={isShowcaseRevealed ? 0 : -1}
+                          onClick={() => {
+                            setOpenPairInAuth(false);
+                            setAuthTab('signup');
+                            setAuthNotice('Sign up with your email to save & sync across devices.');
+                            setCenterMode('auth');
+                          }}
+                          className="flex-1 py-2.5 px-4 min-h-[44px] rounded-xl bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-bold shadow-md shadow-[#0071E3]/35 flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
+                        >
+                          <UserPlus className="w-4 h-4" />
+                          <span>Sign Up / Get Started</span>
+                        </button>
+                        <button
+                          type="button"
+                          tabIndex={isShowcaseRevealed ? 0 : -1}
+                          onClick={() => {
+                            setOpenPairInAuth(false);
+                            setAuthTab('login');
+                            setAuthNotice('Welcome back! Log in with your email to access your synced data.');
+                            setCenterMode('auth');
+                          }}
+                          className="py-2.5 px-4 min-h-[44px] rounded-xl bg-white/[0.1] hover:bg-white/[0.18] border border-white/20 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-all"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-sky-300" />
+                          <span>Log In</span>
+                        </button>
+                      </div>
+
+                      {onEnterGuest && (
+                        <button
+                          type="button"
+                          tabIndex={isShowcaseRevealed ? 0 : -1}
+                          onClick={() => {
+                            playOceanEnterSound();
+                            onEnterGuest('dashboard');
+                          }}
+                          className="w-full py-2 text-[11px] font-semibold text-slate-300 hover:text-white transition-colors underline underline-offset-4"
+                        >
+                          Or explore locally as Guest (upgrade to an account anytime)
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 )}
               </div>
 
-              {/* RIGHT WING: Portfolio Allocation + Your Wallets */}
+              {/* RIGHT WING: Live Portfolio & Wallets when signed in, or capability overview before sign-up */}
               <div
                 ref={rightWingRef}
                 className="relative z-10 col-span-2 grid grid-cols-2 lg:grid-cols-1 gap-2.5 lg:space-y-3 lg:gap-0 order-3 lg:col-span-3 will-change-transform"
               >
-                {/* Allocation Card */}
-                <div
-                  role="button"
-                  tabIndex={isShowcaseRevealed ? 0 : -1}
-                  onClick={() => handleNavigateTarget('investments', 'Investments')}
-                  onKeyDown={(e) =>
-                    e.key === 'Enter' && handleNavigateTarget('investments', 'Investments')
-                  }
-                  className="ocean-glossy-matte rounded-2xl p-3 sm:p-3.5 opacity-90 hover:opacity-100 cursor-pointer transition-all hover:-translate-y-0.5"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[10.5px] font-semibold text-slate-300">Asset Allocation</span>
-                    <NavInvestIcon className="h-3.5 w-3.5 text-amber-300" />
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] sm:text-xs font-bold text-white tabular-nums mt-1.5">
-                    <span>Wallets {preview.cashPct}%</span>
-                    <span>Invest {preview.investPct}%</span>
-                  </div>
-                  <div className="h-1.5 w-full rounded-full bg-white/[0.08] mt-2 overflow-hidden flex gap-0.5">
+                {preview ? (
+                  <>
+                    {/* Live Allocation Card */}
                     <div
-                      className="h-full bg-[#60A5FA]"
-                      style={{
-                        width: isShowcaseRevealed ? `${preview.cashPct}%` : '0%',
-                        transition: isReduced
-                          ? 'none'
-                          : 'width 1150ms cubic-bezier(0.16, 1, 0.3, 1) 200ms',
-                      }}
-                    />
-                    <div
-                      className="h-full bg-[#C084FC]"
-                      style={{
-                        width: isShowcaseRevealed ? `${preview.investPct}%` : '0%',
-                        transition: isReduced
-                          ? 'none'
-                          : 'width 1150ms cubic-bezier(0.16, 1, 0.3, 1) 260ms',
-                      }}
-                    />
-                  </div>
-                  <p className="pf-amount text-[9.5px] sm:text-[10px] text-slate-400 truncate mt-1.5 tabular-nums">
-                    {formatCurrency(preview.cashPaise, { showPaise: false })} liquid •{' '}
-                    {formatCurrency(preview.investedPaise, { showPaise: false })} inv
-                  </p>
-                </div>
-
-                {/* Your Wallets Card */}
-                <div
-                  role="button"
-                  tabIndex={isShowcaseRevealed ? 0 : -1}
-                  onClick={() => handleNavigateTarget('wallets', 'Wallets')}
-                  onKeyDown={(e) => e.key === 'Enter' && handleNavigateTarget('wallets', 'Wallets')}
-                  className="ocean-glossy-matte rounded-2xl p-3 sm:p-3.5 opacity-90 hover:opacity-100 cursor-pointer transition-all hover:-translate-y-0.5"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[10.5px] font-semibold text-slate-300">Your Wallets</span>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#3B82F6]/20 border border-[#60A5FA]/30 px-1.5 py-0.5 text-[9.5px] font-semibold text-sky-200">
-                      E2E Vault
-                    </span>
-                  </div>
-                  <div className="mt-2 flex items-center gap-2">
-                    <span className="inline-flex h-7 w-7 sm:h-8 sm:w-8 flex-shrink-0 items-center justify-center rounded-xl bg-white/[0.08] border border-white/[0.1] text-sky-300">
-                      <NavWalletIcon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-[11px] sm:text-xs font-bold text-white truncate">
-                        {preview.walletsCount} Synced Cards
-                      </p>
-                      <p className="text-[9.5px] sm:text-[10px] text-slate-400 truncate">
-                        Glossy-matte Apple stack
+                      role="button"
+                      tabIndex={isShowcaseRevealed ? 0 : -1}
+                      onClick={() => handleNavigateTarget('investments', 'Investments')}
+                      onKeyDown={(e) =>
+                        e.key === 'Enter' && handleNavigateTarget('investments', 'Investments')
+                      }
+                      className="ocean-glossy-matte rounded-2xl p-3 sm:p-3.5 opacity-95 hover:opacity-100 cursor-pointer transition-all hover:-translate-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10.5px] font-semibold text-slate-200">Asset Allocation</span>
+                        <NavInvestIcon className="h-3.5 w-3.5 text-amber-300" />
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] sm:text-xs font-bold text-white tabular-nums mt-1.5">
+                        <span>Wallets {preview.cashPct}%</span>
+                        <span>Invest {preview.investPct}%</span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-white/[0.08] mt-2 overflow-hidden flex gap-0.5">
+                        <div
+                          className="h-full bg-[#60A5FA]"
+                          style={{
+                            width: isShowcaseRevealed ? `${preview.cashPct}%` : '0%',
+                            transition: isReduced
+                              ? 'none'
+                              : 'width 1150ms cubic-bezier(0.16, 1, 0.3, 1) 200ms',
+                          }}
+                        />
+                        <div
+                          className="h-full bg-[#C084FC]"
+                          style={{
+                            width: isShowcaseRevealed ? `${preview.investPct}%` : '0%',
+                            transition: isReduced
+                              ? 'none'
+                              : 'width 1150ms cubic-bezier(0.16, 1, 0.3, 1) 260ms',
+                          }}
+                        />
+                      </div>
+                      <p className="pf-amount text-[9.5px] sm:text-[10px] text-slate-400 truncate mt-1.5 tabular-nums">
+                        {formatCurrency(preview.cashPaise, { showPaise: false })} liquid •{' '}
+                        {formatCurrency(preview.investedPaise, { showPaise: false })} inv
                       </p>
                     </div>
-                  </div>
-                </div>
+
+                    {/* Live Wallets Card */}
+                    <div
+                      role="button"
+                      tabIndex={isShowcaseRevealed ? 0 : -1}
+                      onClick={() => handleNavigateTarget('wallets', 'Wallets')}
+                      onKeyDown={(e) => e.key === 'Enter' && handleNavigateTarget('wallets', 'Wallets')}
+                      className="ocean-glossy-matte rounded-2xl p-3 sm:p-3.5 opacity-95 hover:opacity-100 cursor-pointer transition-all hover:-translate-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10.5px] font-semibold text-slate-200">Your Wallets</span>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#3B82F6]/20 border border-[#60A5FA]/30 px-1.5 py-0.5 text-[9.5px] font-semibold text-sky-200">
+                          Synced
+                        </span>
+                      </div>
+                      <div className="mt-2 flex items-center gap-2">
+                        <span className="inline-flex h-7 w-7 sm:h-8 sm:w-8 flex-shrink-0 items-center justify-center rounded-xl bg-white/[0.08] border border-white/[0.1] text-sky-300">
+                          <NavWalletIcon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-[11px] sm:text-xs font-bold text-white truncate">
+                            {preview.walletsCount} Active Wallets
+                          </p>
+                          <p className="text-[9.5px] sm:text-[10px] text-slate-400 truncate">
+                            Real balance summary
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {/* Feature Highlight 3: Investments */}
+                    <button
+                      type="button"
+                      tabIndex={isShowcaseRevealed ? 0 : -1}
+                      onClick={() => handleNavigateTarget('investments', 'Investment Tracking')}
+                      className="ocean-glossy-matte rounded-2xl p-3.5 text-left opacity-95 hover:opacity-100 transition-all hover:-translate-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-bold text-white">Investments &amp; Net Worth</span>
+                        <NavInvestIcon className="h-4 w-4 text-amber-300" />
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed mt-1.5">
+                        Log stocks, mutual funds, and valuation updates with clean allocation breakdowns.
+                      </p>
+                    </button>
+
+                    {/* Feature Highlight 4: Wallets & Cloud Sync */}
+                    <button
+                      type="button"
+                      tabIndex={isShowcaseRevealed ? 0 : -1}
+                      onClick={() => handleNavigateTarget('wallets', 'Wallets & Multi-Device Sync')}
+                      className="ocean-glossy-matte rounded-2xl p-3.5 text-left opacity-95 hover:opacity-100 transition-all hover:-translate-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-bold text-white">Isolated Wallets &amp; Sync</span>
+                        <NavWalletIcon className="h-4 w-4 text-indigo-300" />
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed mt-1.5">
+                        Separate bank, UPI &amp; cash wallets protected by per-user access controls.
+                      </p>
+                    </button>
+                  </>
+                )}
               </div>
             </section>
 
@@ -1216,8 +1375,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         tabIndex={isShowcaseRevealed ? 0 : -1}
                         onClick={() => {
                           setOpenPairInAuth(false);
-                          setPreselectedUserId(u.id);
-                          setAuthNotice(`Enter master passphrase for ${u.displayName}.`);
+                          setAuthTab('login');
+                          setAuthNotice(`Log in with ${u.email || u.displayName} to unlock your vault.`);
                           setCenterMode('auth');
                         }}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-[#0071E3]/30 border border-white/15 text-[11px] font-semibold text-white transition-colors"
@@ -1241,14 +1400,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       tabIndex={isShowcaseRevealed ? 0 : -1}
                       onClick={() => {
                         setOpenPairInAuth(false);
-                        setPreselectedUserId(null);
-                        setAuthNotice(null);
+                        setAuthTab('signup');
+                        setAuthNotice('Sign up to save and sync your ledger across devices.');
                         setCenterMode('auth');
                       }}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white text-[11px] font-semibold transition-colors"
                     >
                       <UserPlus className="w-3.5 h-3.5" />
-                      <span>{usersList.length > 0 ? 'Unlock / Create' : 'Create Profile'}</span>
+                      <span>Sign Up / Log In</span>
                     </button>
                   </div>
                 </div>

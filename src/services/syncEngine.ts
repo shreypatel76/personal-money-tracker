@@ -7,8 +7,10 @@
  */
 
 import { db } from '../db';
+import { encryptData } from './crypto';
 import { getDeviceId, getDeviceName } from './device';
 import {
+  deriveRelayAuthToken,
   deriveSyncKey,
   encryptChangeBatch,
   decryptChangeBatch,
@@ -23,6 +25,7 @@ import {
   computeSavingsGoalBalances,
 } from './balanceRecomputer';
 import { resolveEffectiveRelayUrl, PLACEHOLDER_CLOUD_RELAY } from './vaultManager';
+import { getServerSessionToken } from './serverAuth';
 import type {
   SyncVault,
   DecryptedChangeBatch,
@@ -172,11 +175,19 @@ export function subscribeSameOriginSync(
 }
 
 /**
- * Creates an automatic snapshot backup of the current user's database records
- * before any remote changes are merged.
+ * Creates an AES-256-GCM encrypted pre-sync snapshot backup of the current user's
+ * database records before remote changes are merged. Never persists plaintext financial JSON.
  */
-export async function createPreSyncBackup(userId: string): Promise<void> {
+export async function createPreSyncBackup(userId: string, vaultSecret?: string): Promise<void> {
+  if (typeof localStorage === 'undefined') return;
+  const storageKey = `pf-pre-sync-backup-${userId}`;
   try {
+    if (!vaultSecret) {
+      // Remove any legacy unencrypted snapshot instead of writing plaintext PII/financial records
+      localStorage.removeItem(storageKey);
+      return;
+    }
+
     const [
       wallets,
       transactions,
@@ -207,9 +218,28 @@ export async function createPreSyncBackup(userId: string): Promise<void> {
       settings,
     };
 
-    localStorage.setItem(`pf-pre-sync-backup-${userId}`, JSON.stringify(backupData));
+    const encryptedSnapshot = await encryptData(JSON.stringify(backupData), vaultSecret);
+    localStorage.setItem(storageKey, encryptedSnapshot);
   } catch (err) {
     console.warn('[Sync] Pre-sync backup failed:', err);
+  }
+}
+
+export function clearPreSyncBackup(userId?: string): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (userId) {
+      localStorage.removeItem(`pf-pre-sync-backup-${userId}`);
+    } else {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('pf-pre-sync-backup-')) keysToRemove.push(k);
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+    }
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -430,7 +460,10 @@ async function applyIncomingBatchesAtomically(params: {
         const mergeTable = async <
           T extends { id: string; userId?: string; updatedAt?: string; createdAt?: string; deviceId?: string; isDeleted?: boolean }
         >(
-          table: { bulkPut: (items: T[]) => Promise<unknown> },
+          table: {
+            bulkGet: (ids: string[]) => Promise<Array<{ userId?: string } | undefined>>;
+            bulkPut: (items: T[]) => Promise<unknown>;
+          },
           localList: T[],
           remoteList: T[] | undefined,
           entityName: string
@@ -440,6 +473,19 @@ async function applyIncomingBatchesAtomically(params: {
 
           const normalizedRemote = remoteList.map((item) => ({ ...item, userId }));
           const { merged, logs } = mergeRecordList(localList, normalizedRemote, entityName, userId);
+
+          if (merged.length > 0) {
+            const existingRows = await table.bulkGet(merged.map((m) => m.id));
+            const foreignOwned = existingRows.some(
+              (row) => row && row.userId && row.userId !== userId
+            );
+            if (foreignOwned) {
+              throw new Error(
+                `Sync merge aborted: incoming ${entityName} batch collides with another local profile's record ID.`
+              );
+            }
+          }
+
           await table.bulkPut(merged);
           if (logs.length > 0) {
             conflictLogsToStore.push(...logs);
@@ -465,6 +511,13 @@ async function applyIncomingBatchesAtomically(params: {
           const normalizedLogs = batch.tables.auditLogs.map((l) => ({ ...l, userId }));
           pulledCount += normalizedLogs.length;
           localAuditLogs = mergeAuditLogs(localAuditLogs, normalizedLogs) as AuditLog[];
+          if (localAuditLogs.length > 0) {
+            const existingLogs = await db.auditLogs.bulkGet(localAuditLogs.map((l) => l.id));
+            const foreignLog = existingLogs.some((row) => row && row.userId && row.userId !== userId);
+            if (foreignLog) {
+              throw new Error('Sync merge aborted: audit log ID conflict with another profile.');
+            }
+          }
           await db.auditLogs.bulkPut(localAuditLogs);
         }
 
@@ -577,7 +630,10 @@ async function runSyncInternal(params: {
     }
   }
 
-  const adapter = params.adapter || new HttpSyncAdapter(effectiveRelay);
+  const relayAuthToken = params.adapter ? undefined : await deriveRelayAuthToken(vault.vaultId, secret);
+  const serverSessionToken = params.adapter ? undefined : getServerSessionToken() || undefined;
+  const adapter =
+    params.adapter || new HttpSyncAdapter(effectiveRelay, relayAuthToken, serverSessionToken);
 
   try {
     const nowCursor = new Date().toISOString();
@@ -649,7 +705,7 @@ async function runSyncInternal(params: {
     const updatedDevices: PairedDevice[] = [...(vault.pairedDevices || [])];
 
     if (remoteEnvelopes.length > 0) {
-      await createPreSyncBackup(userId);
+      await createPreSyncBackup(userId, secret);
       const key = await ensureKey();
 
       const incomingBatches: DecryptedChangeBatch[] = [];
@@ -775,7 +831,7 @@ export async function importEncryptedSyncFile(params: {
     const key = await getCachedSyncKey(vault.vaultId, secret, vault.salt);
     const decrypted = await decryptChangeBatch(envelope, key);
 
-    await createPreSyncBackup(vault.userId);
+    await createPreSyncBackup(vault.userId, secret);
     const tables = await loadAllLocalTables(vault.userId);
     const applied = await applyIncomingBatchesAtomically({
       userId: vault.userId,

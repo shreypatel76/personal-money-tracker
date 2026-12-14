@@ -3,6 +3,7 @@ import { Modal } from '../Modal';
 import { useFinance } from '../../context/FinanceContext';
 import { rupeesToPaise } from '../../services/currency';
 import type { Investment } from '../../types';
+import { playTransactionSuccessSound } from '../../utils/soundEffects';
 
 interface SellInvestmentModalProps {
   isOpen: boolean;
@@ -49,12 +50,20 @@ export const SellInvestmentModal: React.FC<SellInvestmentModalProps> = ({
     e.preventDefault();
     setError('');
 
-    if (qtyToSell <= 0 || qtyToSell > investment.quantity) {
+    if (qtyToSell <= 0 || !Number.isFinite(qtyToSell) || qtyToSell > investment.quantity) {
       setError(`Sell quantity must be between 0.001 and ${investment.quantity}`);
       return;
     }
     if (sellPricePaise <= 0) {
       setError('Sell price per unit must be greater than zero.');
+      return;
+    }
+    if (chargesPaise < 0) {
+      setError('Brokerage/charges cannot be negative.');
+      return;
+    }
+    if (netProceedsPaise < 0) {
+      setError('Charges cannot exceed total gross proceeds.');
       return;
     }
     if (!destinationWalletId) {
@@ -72,6 +81,8 @@ export const SellInvestmentModal: React.FC<SellInvestmentModalProps> = ({
         destinationWalletId,
         notes,
       });
+
+      playTransactionSuccessSound();
 
       onClose();
     } catch (err: unknown) {

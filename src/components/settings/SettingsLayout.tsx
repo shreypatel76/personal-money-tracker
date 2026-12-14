@@ -46,7 +46,7 @@ export const SettingsLayout: React.FC<SettingsLayoutProps> = ({
   return (
     <div className="max-w-7xl mx-auto space-y-6">
       {/* Top Banner Header */}
-      <div className="p-6 rounded-[24px] bg-white/80 dark:bg-[#06070B]/95 backdrop-blur-xl border border-black/[0.04] dark:border-white/[0.1] shadow-apple-card flex items-center justify-between relative overflow-hidden">
+      <div className="p-4 sm:p-6 rounded-[24px] bg-white/80 dark:bg-[#06070B]/95 backdrop-blur-xl border border-black/[0.04] dark:border-white/[0.1] shadow-apple-card flex items-center justify-between relative overflow-hidden">
         <div className="absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#0071E3]/40 to-transparent pointer-events-none" />
         <div>
           <div className="flex items-center gap-2">
@@ -85,12 +85,15 @@ export const SettingsLayout: React.FC<SettingsLayoutProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search all 68 settings..."
-              className="w-full pl-9 pr-8 py-2 rounded-[14px] bg-slate-100 dark:bg-[#0D0E14] border border-transparent dark:border-white/[0.08] focus:border-[#0071E3]/40 text-black dark:text-white text-xs font-medium placeholder:text-[#8E8E93] focus:outline-none focus:ring-2 focus:ring-[#0071E3]/20 transition-all"
+              aria-label="Search settings"
+              className="w-full pl-9 pr-8 py-2 min-h-[42px] sm:min-h-[36px] rounded-[14px] bg-slate-100 dark:bg-[#0D0E14] border border-transparent dark:border-white/[0.08] focus:border-[#0071E3]/40 text-black dark:text-white text-base sm:text-xs font-medium placeholder:text-[#8E8E93] focus:outline-none focus:ring-2 focus:ring-[#0071E3]/20 transition-all"
             />
             {searchQuery && (
               <button
+                type="button"
+                aria-label="Clear search"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8E8E93] hover:text-black dark:hover:text-white"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#8E8E93] hover:text-black dark:hover:text-white"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

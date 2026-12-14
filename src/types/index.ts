@@ -11,6 +11,13 @@ export interface User {
   avatarSeed?: string;
   avatarUrl?: string;
   email?: string;
+  authProvider?: 'local' | 'gmail';
+  googleSub?: string;
+  emailVerified?: boolean;
+  gmailLinkedAt?: string;
+  cloudVaultId?: string;
+  serverUserId?: string;
+  isGuest?: boolean;
   createdAt: string;
   updatedAt: string;
   deviceId?: string;
@@ -346,6 +353,7 @@ export interface UserSettings {
   fontSize?: 'small' | 'default' | 'large';
   sidebarMode?: 'expanded' | 'collapsed' | 'auto';
   animationSpeed?: 'enabled' | 'reduced' | 'disabled';
+  soundEnabled?: boolean;
 
   // Category 3: Currency & Regional
   symbolPlacement?: 'before' | 'after';

@@ -12,6 +12,7 @@ export type RelayErrorCode =
   | 'RELAY_STORAGE_NOT_CONFIGURED'
   | 'RATE_LIMITED'
   | 'PAYLOAD_TOO_LARGE'
+  | 'UNAUTHORIZED'
   | 'NETWORK_ERROR'
   | 'SERVER_ERROR';
 
@@ -69,28 +70,54 @@ function parseErrorPayload(
     code = 'RATE_LIMITED';
   } else if (parsed?.code === 'PAYLOAD_TOO_LARGE' || status === 413) {
     code = 'PAYLOAD_TOO_LARGE';
+  } else if (parsed?.code === 'UNAUTHORIZED' || status === 401 || status === 403) {
+    code = 'UNAUTHORIZED';
   }
 
   const message = parsed?.error || rawText || `Server error ${status}: ${statusText}`;
   return { message, code, retryAfterSeconds };
 }
 
+const DEFAULT_HTTP_TIMEOUT_MS = 8000;
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = DEFAULT_HTTP_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('Sync relay request timed out.')), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Standard HTTP Sync Adapter connecting to Vercel Serverless + KV or Cloudflare Worker.
  */
 export class HttpSyncAdapter implements SyncAdapter {
-  constructor(private baseUrl: string) {
+  constructor(
+    private baseUrl: string,
+    private authToken?: string,
+    private sessionToken?: string
+  ) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
   }
 
   async push(vaultId: string, envelope: EncryptedSyncEnvelope): Promise<SyncPushResult> {
     try {
-      const res = await fetch(`${this.baseUrl}/api/sync/${encodeURIComponent(vaultId)}/push`, {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Client-Device': envelope.deviceId,
+      };
+      if (this.authToken) {
+        headers['X-Sync-Auth'] = this.authToken;
+      }
+      if (this.sessionToken) {
+        headers['Authorization'] = `Bearer ${this.sessionToken}`;
+      }
+      const res = await fetchWithTimeout(`${this.baseUrl}/api/sync/${encodeURIComponent(vaultId)}/push`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Client-Device': envelope.deviceId,
-        },
+        credentials: 'include',
+        headers,
         body: JSON.stringify(envelope),
       });
 
@@ -122,11 +149,19 @@ export class HttpSyncAdapter implements SyncAdapter {
   async pull(vaultId: string, sinceCursor?: string): Promise<SyncPullResult> {
     try {
       const query = sinceCursor ? `?since=${encodeURIComponent(sinceCursor)}` : '';
-      const res = await fetch(`${this.baseUrl}/api/sync/${encodeURIComponent(vaultId)}/pull${query}`, {
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+      };
+      if (this.authToken) {
+        headers['X-Sync-Auth'] = this.authToken;
+      }
+      if (this.sessionToken) {
+        headers['Authorization'] = `Bearer ${this.sessionToken}`;
+      }
+      const res = await fetchWithTimeout(`${this.baseUrl}/api/sync/${encodeURIComponent(vaultId)}/pull${query}`, {
         method: 'GET',
-        headers: {
-          Accept: 'application/json',
-        },
+        credentials: 'include',
+        headers,
       });
 
       if (!res.ok) {

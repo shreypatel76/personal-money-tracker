@@ -38,22 +38,6 @@ export function getSessionVaultSecret(userId: string): string | null {
     }
   }
 
-  // Fallback for legacy sessions not yet migrated into encrypted storage
-  if (typeof localStorage !== 'undefined') {
-    try {
-      const hasEncrypted = Boolean(localStorage.getItem(`${VAULT_SECRET_ENC_PREFIX}${userId}`));
-      if (!hasEncrypted) {
-        const legacy = localStorage.getItem(`${VAULT_SECRET_LEGACY_PREFIX}${userId}`);
-        if (legacy) {
-          sessionVaultSecretCache.set(userId, legacy);
-          return legacy;
-        }
-      }
-    } catch {
-      // localStorage unavailable
-    }
-  }
-
   return null;
 }
 
@@ -242,9 +226,65 @@ export function setSavedCustomOrigin(origin: string): void {
   } catch {}
 }
 
+export function isDisallowedRelayHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!lower) return true;
+  if (lower === '0.0.0.0' || lower === '::') return true;
+  if (/^169\.254\.\d+\.\d+$/.test(lower)) return true; // Cloud/AWS/GCP metadata & link-local IPv4
+  if (lower.startsWith('fe80:')) return true; // Link-local IPv6
+  return false;
+}
+
+export function validateRelayUrl(rawUrl: string): {
+  valid: boolean;
+  normalizedUrl?: string;
+  isLocalOrPrivate?: boolean;
+  reason?: string;
+} {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    return { valid: false, reason: 'Relay URL is empty.' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, reason: 'Invalid relay URL format.' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { valid: false, reason: `Unsupported protocol "${parsed.protocol}" for sync relay.` };
+  }
+  if (parsed.username || parsed.password) {
+    return { valid: false, reason: 'Relay URL cannot contain embedded credentials.' };
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (isDisallowedRelayHostname(hostname)) {
+    return { valid: false, reason: `Relay target "${hostname}" is blocked for security.` };
+  }
+  const isLocalOrPrivate =
+    isLoopbackHostname(hostname) ||
+    isPrivateLanHostname(hostname) ||
+    hostname.endsWith('.local');
+
+  if (parsed.protocol === 'http:' && !isLocalOrPrivate) {
+    return {
+      valid: false,
+      reason: 'External sync relay URLs must use HTTPS (HTTP is allowed only on local LAN/localhost).',
+    };
+  }
+  return {
+    valid: true,
+    normalizedUrl: `${parsed.origin}${parsed.pathname === '/' ? '' : parsed.pathname}`.replace(/\/+$/, ''),
+    isLocalOrPrivate,
+  };
+}
+
 export function getSavedCustomRelayUrl(): string {
   try {
-    return localStorage.getItem(CUSTOM_RELAY_STORAGE_KEY) || '';
+    const raw = localStorage.getItem(CUSTOM_RELAY_STORAGE_KEY) || '';
+    if (!raw) return '';
+    const check = validateRelayUrl(raw);
+    return check.valid && check.normalizedUrl ? check.normalizedUrl : '';
   } catch {
     return '';
   }
@@ -252,12 +292,21 @@ export function getSavedCustomRelayUrl(): string {
 
 export function setSavedCustomRelayUrl(url: string): void {
   try {
-    if (url.trim()) {
-      localStorage.setItem(CUSTOM_RELAY_STORAGE_KEY, url.trim().replace(/\/+$/, ''));
-    } else {
+    const trimmed = url.trim();
+    if (!trimmed) {
       localStorage.removeItem(CUSTOM_RELAY_STORAGE_KEY);
+      return;
     }
-  } catch {}
+    const check = validateRelayUrl(trimmed);
+    if (!check.valid || !check.normalizedUrl) {
+      throw new Error(check.reason || 'Invalid sync relay URL.');
+    }
+    localStorage.setItem(CUSTOM_RELAY_STORAGE_KEY, check.normalizedUrl);
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('Relay') || err.message.includes('URL') || err.message.includes('HTTPS') || err.message.includes('protocol'))) {
+      throw err;
+    }
+  }
 }
 
 export interface NetworkDiscoveryResult {
@@ -655,6 +704,8 @@ export interface ParsedPairingPayload {
   remoteUrl: string;
   userName: string;
   isExpired?: boolean;
+  isExternalRelay?: boolean;
+  rejectedRelayUrl?: string;
 }
 
 /**
@@ -732,7 +783,34 @@ function parseQueryStringPayload(query: string, defaultOrigin?: string): ParsedP
       ? window.location.origin
       : PLACEHOLDER_CLOUD_RELAY);
 
-  const remoteUrl = params.get('r') || fallbackOrigin;
+  const rawRelayParam = params.get('r');
+  let remoteUrl = fallbackOrigin;
+  let rejectedRelayUrl: string | undefined;
+  let isExternalRelay = false;
+
+  if (rawRelayParam && rawRelayParam.trim()) {
+    const relayCheck = validateRelayUrl(rawRelayParam);
+    if (relayCheck.valid && relayCheck.normalizedUrl) {
+      remoteUrl = relayCheck.normalizedUrl;
+    } else {
+      rejectedRelayUrl = rawRelayParam.trim();
+    }
+  }
+
+  try {
+    const currentOrigin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : '';
+    const parsedRemote = new URL(remoteUrl);
+    const sameAsCurrentOrigin = Boolean(currentOrigin && parsedRemote.origin === currentOrigin);
+    if (!sameAsCurrentOrigin && !isLoopbackHostname(parsedRemote.hostname) && !isPrivateLanHostname(parsedRemote.hostname)) {
+      isExternalRelay = true;
+    }
+  } catch {
+    // ignore URL comparison errors
+  }
+
   const userName = params.get('u') || 'Personal Finance User';
 
   // Check expiration (supports compact base36 minutes `e` and legacy ms timestamp `exp`)
@@ -757,6 +835,8 @@ function parseQueryStringPayload(query: string, defaultOrigin?: string): ParsedP
       remoteUrl,
       userName,
       isExpired,
+      isExternalRelay,
+      rejectedRelayUrl,
     };
   }
 
@@ -769,6 +849,8 @@ function parseQueryStringPayload(query: string, defaultOrigin?: string): ParsedP
     remoteUrl,
     userName,
     isExpired,
+    isExternalRelay,
+    rejectedRelayUrl,
   };
 }
 

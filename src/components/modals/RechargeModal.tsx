@@ -3,6 +3,7 @@ import { Modal } from '../Modal';
 import { useFinance } from '../../context/FinanceContext';
 import { rupeesToPaise } from '../../services/currency';
 import { Smartphone, Zap, Wifi, Receipt, AlertCircle } from 'lucide-react';
+import { playExpenseAddedSound } from '../../utils/soundEffects';
 
 interface RechargeModalProps {
   isOpen: boolean;
@@ -116,6 +117,8 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
         paymentMethod,
         notes: notes.trim(),
       });
+
+      playExpenseAddedSound();
 
       setAmount('');
       setPhoneNumber('');

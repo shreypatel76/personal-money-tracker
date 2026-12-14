@@ -53,16 +53,31 @@ async function readAllStreamBytes(stream: ReadableStream<Uint8Array>): Promise<U
   return out;
 }
 
+async function transformStreamBytes(
+  transform: CompressionStream | DecompressionStream,
+  input: Uint8Array
+): Promise<Uint8Array> {
+  const writer = transform.writable.getWriter();
+  const writeAndClose = (async () => {
+    try {
+      await writer.write(input as unknown as BufferSource);
+      await writer.close();
+    } catch (err) {
+      await writer.abort(err).catch(() => {});
+      throw err;
+    }
+  })();
+  // Always drain readable concurrently with writable so Chromium CompressionStream never backpressure-deadlocks.
+  const [output] = await Promise.all([readAllStreamBytes(transform.readable), writeAndClose]);
+  return output;
+}
+
 async function tryGzipCompress(bytes: Uint8Array): Promise<Uint8Array | null> {
   if (typeof CompressionStream === 'undefined' || bytes.byteLength < 256) {
     return null;
   }
   try {
-    const cs = new CompressionStream('gzip');
-    const writer = cs.writable.getWriter();
-    await writer.write(bytes as unknown as BufferSource);
-    await writer.close();
-    const compressed = await readAllStreamBytes(cs.readable);
+    const compressed = await transformStreamBytes(new CompressionStream('gzip'), bytes);
     return compressed.byteLength < bytes.byteLength ? compressed : null;
   } catch {
     return null;
@@ -73,11 +88,7 @@ async function gzipDecompress(bytes: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('This browser does not support gzip sync decompression. Please update your browser.');
   }
-  const ds = new DecompressionStream('gzip');
-  const writer = ds.writable.getWriter();
-  await writer.write(bytes as unknown as BufferSource);
-  await writer.close();
-  return readAllStreamBytes(ds.readable);
+  return transformStreamBytes(new DecompressionStream('gzip'), bytes);
 }
 
 /**
@@ -119,6 +130,20 @@ export async function deriveSyncKey(secret: string, saltHex: string): Promise<Sy
 export async function hashSyncSecret(secret: string): Promise<string> {
   const enc = new TextEncoder();
   const data = enc.encode(secret);
+  if (!hasSubtleCrypto()) {
+    return bytesToHex(sha256(data));
+  }
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  return bytesToHex(hashBuffer);
+}
+
+/**
+ * Derives a relay access token from the shared vault secret and vaultId without revealing
+ * the encryption key or secret to the relay server.
+ */
+export async function deriveRelayAuthToken(vaultId: string, secret: string): Promise<string> {
+  const enc = new TextEncoder();
+  const data = enc.encode(`pf-relay-auth-v1:${vaultId}:${secret}`);
   if (!hasSubtleCrypto()) {
     return bytesToHex(sha256(data));
   }

@@ -84,8 +84,13 @@ export const ChangeGoalWalletModal: React.FC<ChangeGoalWalletModalProps> = ({
     if (!goal) return;
     setError('');
 
-    const paise = transferAmount ? rupeesToPaise(transferAmount) : 0;
-    if (paise < 0) {
+    const trimmedTransfer = transferAmount.trim();
+    if (trimmedTransfer && !/^\d+(\.\d{1,2})?$/.test(trimmedTransfer)) {
+      setError('Please enter a valid non-negative transfer amount.');
+      return;
+    }
+    const paise = trimmedTransfer ? rupeesToPaise(trimmedTransfer) : 0;
+    if (paise < 0 || !Number.isFinite(paise)) {
       setError('Please enter a valid transfer amount.');
       return;
     }

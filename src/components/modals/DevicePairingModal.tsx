@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Modal } from '../Modal';
-import { generateQRCodeSVG } from '../../utils/qrCode';
+import { QrCodeSvg } from '../QrCodeSvg';
 import {
   getOrCreateUserVault,
   generateProtectedPairingUrl,
@@ -63,7 +63,6 @@ export const DevicePairingModal: React.FC<DevicePairingModalProps> = ({ isOpen, 
 
   const [pairingUrl, setPairingUrl] = useState<string>('');
   const [manualCode, setManualCode] = useState<string>('');
-  const [qrSvg, setQrSvg] = useState<string>('');
   const [oneTimePin, setOneTimePin] = useState<string>(() => generateOneTimePairingPin());
   const [showPin, setShowPin] = useState(false);
   const [isCustomPassMode, setIsCustomPassMode] = useState(false);
@@ -113,7 +112,6 @@ export const DevicePairingModal: React.FC<DevicePairingModalProps> = ({ isOpen, 
       if (!mountedRef.current) return;
       setPairingUrl(url);
       setManualCode(code);
-      setQrSvg(generateQRCodeSVG(url, 220));
     },
     [currentUser]
   );
@@ -566,11 +564,12 @@ export const DevicePairingModal: React.FC<DevicePairingModalProps> = ({ isOpen, 
 
             {/* QR Display Card */}
             <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-5 p-4 sm:p-5 rounded-2xl bg-white/[0.05] border border-white/[0.11]">
-              {qrSvg && (
+              {pairingUrl && (
                 <div className="p-2.5 rounded-2xl bg-white shadow-[0_12px_32px_rgba(0,0,0,0.55)] shrink-0">
-                  <div
-                    dangerouslySetInnerHTML={{ __html: qrSvg }}
-                    className="w-[172px] h-[172px] sm:w-[200px] sm:h-[200px] flex items-center justify-center [&>svg]:w-full [&>svg]:h-full"
+                  <QrCodeSvg
+                    value={pairingUrl}
+                    size={220}
+                    className="w-[172px] h-[172px] sm:w-[200px] sm:h-[200px] block"
                   />
                 </div>
               )}

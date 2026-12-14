@@ -54,8 +54,8 @@ export const SecuritySection: React.FC = () => {
       setPwdMsg({ type: 'error', text: 'New passwords do not match.' });
       return;
     }
-    if (newPassword.length < 4) {
-      setPwdMsg({ type: 'error', text: 'Password must be at least 4 characters.' });
+    if (newPassword.length < 8) {
+      setPwdMsg({ type: 'error', text: 'Master passphrase must be at least 8 characters.' });
       return;
     }
 

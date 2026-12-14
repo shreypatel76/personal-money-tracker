@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Modal } from '../Modal';
 import { useFinance } from '../../context/FinanceContext';
 import { rupeesToPaise } from '../../services/currency';
+import { playTransactionSuccessSound } from '../../utils/soundEffects';
 
 interface TransferModalProps {
   isOpen: boolean;
@@ -77,6 +78,8 @@ export const TransferModal: React.FC<TransferModalProps> = ({
         description: description || `Transfer to ${targetWallet?.name}`,
         notes,
       });
+
+      playTransactionSuccessSound();
 
       setAmount('');
       setDescription('');

@@ -127,7 +127,7 @@ export const Modal: React.FC<ModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close dialog"
-              className={`absolute top-2 right-4 sm:right-5 w-8 h-8 rounded-full flex items-center justify-center active:scale-[0.92] transition-all ${
+              className={`absolute top-2 right-3 sm:right-5 w-10 h-10 sm:w-8 sm:h-8 rounded-full flex items-center justify-center active:scale-[0.92] transition-all ${
                 isAppleDev
                   ? 'bg-white/[0.1] hover:bg-white/[0.18] text-slate-300 hover:text-white border border-white/10'
                   : 'bg-[#E5E5EA] dark:bg-[#12141B] text-[#8E8E93] dark:text-slate-300 hover:bg-[#D1D1D6] dark:hover:bg-[#1C1F2A] dark:border dark:border-white/[0.08]'

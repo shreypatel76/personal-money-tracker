@@ -5,8 +5,27 @@
  * dashboard with a 1-tap "Save as Excel (.xls)" button right on the phone.
  */
 
-import { generateSpreadsheetML, ExcelSheetData } from './excelExport';
+import { escapeXml, ExcelSheetData, sanitizeSpreadsheetFormulaCell } from './excelExport';
 import { generateQRCodeSVG } from './qrCode';
+
+function escapeHtml(unsafe: unknown): string {
+  if (unsafe === null || unsafe === undefined) return '';
+  return String(unsafe)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeJsonForScriptTag(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
 
 export interface PhoneExportData {
   userName: string;
@@ -41,8 +60,32 @@ export function buildPhoneHtmlStatement(data: PhoneExportData): string {
     recentTransactions,
   } = data;
 
+  const safeCurrencySymbol = escapeXml(currencySymbol);
+  const sanitizedRows = recentTransactions.map((r) => ({
+    date: sanitizeSpreadsheetFormulaCell(r.date),
+    type: sanitizeSpreadsheetFormulaCell(r.type),
+    amount: String(r.amount ?? '0'),
+    category: sanitizeSpreadsheetFormulaCell(r.category),
+    desc: sanitizeSpreadsheetFormulaCell(r.desc),
+  }));
+
   // Embedded client-side script in the mobile page to generate and download Excel directly on phone
   const scriptContent = `
+    function escXml(v) {
+      return String(v == null ? '' : v)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+    }
+
+    function escCsv(v) {
+      var s = String(v == null ? '' : v);
+      if (s !== '-' && /^[\\u0000-\\u0020]*[=+\\-@\\t\\r]/.test(s)) s = "'" + s;
+      return '"' + s.replace(/"/g, '""') + '"';
+    }
+
     function downloadExcelOnPhone() {
       var xml = '<?xml version="1.0" encoding="UTF-8"?>' +
         '<?mso-application progid="Excel.Sheet"?>' +
@@ -50,16 +93,18 @@ export function buildPhoneHtmlStatement(data: PhoneExportData): string {
         'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">' +
         '<Styles>' +
         '<Style ss:ID="H"><Font ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#0071E3" ss:Pattern="Solid"/></Style>' +
-        '<Style ss:ID="C"><Alignment ss:Horizontal="Right"/><NumberFormat ss:Format="${currencySymbol}#,##0.00"/></Style>' +
+        '<Style ss:ID="C"><Alignment ss:Horizontal="Right"/><NumberFormat ss:Format="${safeCurrencySymbol}#,##0.00"/></Style>' +
         '</Styles>' +
         '<Worksheet ss:Name="Mobile Statement">' +
         '<Table>' +
-        '<Row ss:StyleID="H"><Cell><Data ss:Type="String">Date</Data></Cell><Cell><Data ss:Type="String">Type</Data></Cell><Cell><Data ss:Type="String">Amount (${currencySymbol})</Data></Cell><Cell><Data ss:Type="String">Category</Data></Cell><Cell><Data ss:Type="String">Description</Data></Cell></Row>';
+        '<Row ss:StyleID="H"><Cell><Data ss:Type="String">Date</Data></Cell><Cell><Data ss:Type="String">Type</Data></Cell><Cell><Data ss:Type="String">Amount (${safeCurrencySymbol})</Data></Cell><Cell><Data ss:Type="String">Category</Data></Cell><Cell><Data ss:Type="String">Description</Data></Cell></Row>';
 
-      var rows = ${JSON.stringify(recentTransactions)};
+      var rows = ${safeJsonForScriptTag(sanitizedRows)};
       for (var i = 0; i < rows.length; i++) {
         var r = rows[i];
-        xml += '<Row><Cell><Data ss:Type="String">' + r.date + '</Data></Cell><Cell><Data ss:Type="String">' + r.type + '</Data></Cell><Cell ss:StyleID="C"><Data ss:Type="Number">' + r.amount + '</Data></Cell><Cell><Data ss:Type="String">' + r.category + '</Data></Cell><Cell><Data ss:Type="String">' + r.desc + '</Data></Cell></Row>';
+        var numVal = parseFloat(String(r.amount || '0').replace(/,/g, ''));
+        if (!isFinite(numVal)) numVal = 0;
+        xml += '<Row><Cell><Data ss:Type="String">' + escXml(r.date) + '</Data></Cell><Cell><Data ss:Type="String">' + escXml(r.type) + '</Data></Cell><Cell ss:StyleID="C"><Data ss:Type="Number">' + numVal + '</Data></Cell><Cell><Data ss:Type="String">' + escXml(r.category) + '</Data></Cell><Cell><Data ss:Type="String">' + escXml(r.desc) + '</Data></Cell></Row>';
       }
       xml += '</Table></Worksheet></Workbook>';
 
@@ -76,10 +121,10 @@ export function buildPhoneHtmlStatement(data: PhoneExportData): string {
 
     function copyCsvOnPhone() {
       var csv = "Date,Type,Amount,Category,Description\\n";
-      var rows = ${JSON.stringify(recentTransactions)};
+      var rows = ${safeJsonForScriptTag(sanitizedRows)};
       for (var i = 0; i < rows.length; i++) {
         var r = rows[i];
-        csv += '"' + r.date + '","' + r.type + '",' + r.amount + ',"' + r.category + '","' + r.desc + '"\\n';
+        csv += escCsv(r.date) + ',' + escCsv(r.type) + ',' + escCsv(r.amount) + ',' + escCsv(r.category) + ',' + escCsv(r.desc) + '\\n';
       }
       navigator.clipboard.writeText(csv).then(function() {
         alert("Statement CSV copied to clipboard!");
@@ -214,23 +259,23 @@ export function buildPhoneHtmlStatement(data: PhoneExportData): string {
 
   <div class="hero-card">
     <div class="hero-title">Total Net Worth</div>
-    <div class="hero-amount">${currencySymbol}${netWorth}</div>
+    <div class="hero-amount">${escapeHtml(currencySymbol)}${escapeHtml(netWorth)}</div>
     <div class="grid-2">
       <div class="stat-pill">
         <div class="stat-label">Liquid Cash</div>
-        <div class="stat-val">${currencySymbol}${liquidCash}</div>
+        <div class="stat-val">${escapeHtml(currencySymbol)}${escapeHtml(liquidCash)}</div>
       </div>
       <div class="stat-pill">
         <div class="stat-label">Investments</div>
-        <div class="stat-val">${currencySymbol}${investments}</div>
+        <div class="stat-val">${escapeHtml(currencySymbol)}${escapeHtml(investments)}</div>
       </div>
       <div class="stat-pill">
         <div class="stat-label">Month Income</div>
-        <div class="stat-val tx-inc">+${currencySymbol}${monthlyIncome}</div>
+        <div class="stat-val tx-inc">+${escapeHtml(currencySymbol)}${escapeHtml(monthlyIncome)}</div>
       </div>
       <div class="stat-pill">
         <div class="stat-label">Month Expenses</div>
-        <div class="stat-val tx-exp">-${currencySymbol}${monthlyExpense}</div>
+        <div class="stat-val tx-exp">-${escapeHtml(currencySymbol)}${escapeHtml(monthlyExpense)}</div>
       </div>
     </div>
   </div>
@@ -247,10 +292,10 @@ export function buildPhoneHtmlStatement(data: PhoneExportData): string {
         (w) => `
       <div class="item-row">
         <div>
-          <div class="item-name">${w.name}</div>
-          <div class="item-sub">${w.type.toUpperCase()}</div>
+          <div class="item-name">${escapeHtml(w.name)}</div>
+          <div class="item-sub">${escapeHtml(w.type.toUpperCase())}</div>
         </div>
-        <div class="item-amt">${currencySymbol}${w.balance}</div>
+        <div class="item-amt">${escapeHtml(currencySymbol)}${escapeHtml(w.balance)}</div>
       </div>
     `
       )
@@ -265,11 +310,11 @@ export function buildPhoneHtmlStatement(data: PhoneExportData): string {
         (t) => `
       <div class="item-row">
         <div>
-          <div class="item-name">${t.category}</div>
-          <div class="item-sub">${t.date} • ${t.desc}</div>
+          <div class="item-name">${escapeHtml(t.category)}</div>
+          <div class="item-sub">${escapeHtml(t.date)} • ${escapeHtml(t.desc)}</div>
         </div>
         <div class="item-amt ${t.type.toLowerCase() === 'income' ? 'tx-inc' : 'tx-exp'}">
-          ${t.type.toLowerCase() === 'income' ? '+' : '-'}${currencySymbol}${t.amount}
+          ${t.type.toLowerCase() === 'income' ? '+' : '-'}${escapeHtml(currencySymbol)}${escapeHtml(t.amount)}
         </div>
       </div>
     `
@@ -278,7 +323,7 @@ export function buildPhoneHtmlStatement(data: PhoneExportData): string {
   </div>
 
   <div class="footer">
-    Private & 100% Offline • Exported for ${userName} on ${generatedAt}
+    Private & 100% Offline • Exported for ${escapeHtml(userName)} on ${escapeHtml(generatedAt)}
   </div>
 
   <script>${scriptContent}</script>
@@ -289,7 +334,7 @@ export function buildPhoneHtmlStatement(data: PhoneExportData): string {
 export function generatePhoneQrPayload(
   data: PhoneExportData,
   mode: 'quicksheet' | 'compact' | 'csv' = 'quicksheet'
-): { qrText: string; dataUrl: string; svg: string } {
+): { qrText: string; dataUrl: string; svg: string; qrPayload: string } {
   const html = buildPhoneHtmlStatement(data);
 
   // Encode as self-contained HTML Data URL
@@ -339,5 +384,5 @@ export function generatePhoneQrPayload(
 
   const svg = generateQRCodeSVG(qrPayloadForSvg, 240, '#000000', '#FFFFFF');
 
-  return { qrText, dataUrl, svg };
+  return { qrText, dataUrl, svg, qrPayload: qrPayloadForSvg };
 }

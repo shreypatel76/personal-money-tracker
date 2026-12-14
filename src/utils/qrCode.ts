@@ -443,7 +443,11 @@ export function generateQRCodeMatrix(text: string): boolean[][] {
   return bestMatrix!;
 }
 
-export function generateQRCodeSVG(text: string, sizePx = 220, fgColor = '#000000', bgColor = '#FFFFFF'): string {
+function sanitizeHexColor(color: string, fallback: string): string {
+  return /^#[0-9a-fA-F]{3,8}$/.test(color) ? color : fallback;
+}
+
+export function buildQRCodePathData(text: string, sizePx = 220): { pathD: string; sizePx: number } | null {
   try {
     const matrix = generateQRCodeMatrix(text);
     const moduleCount = matrix.length;
@@ -465,16 +469,25 @@ export function generateQRCodeSVG(text: string, sizePx = 220, fgColor = '#000000
         }
       }
     }
-
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${sizePx} ${sizePx}" width="${sizePx}" height="${sizePx}" shape-rendering="crispEdges">
-  <rect width="100%" height="100%" fill="${bgColor}" rx="8" />
-  <path d="${pathD}" fill="${fgColor}" />
-</svg>`;
+    return { pathD, sizePx };
   } catch (e) {
     console.error('QR Generation failed:', e);
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${sizePx} ${sizePx}" width="${sizePx}" height="${sizePx}">
-  <rect width="100%" height="100%" fill="${bgColor}" />
-  <text x="50%" y="50%" text-anchor="middle" fill="${fgColor}" font-size="12" font-family="sans-serif">QR Error</text>
+    return null;
+  }
+}
+
+export function generateQRCodeSVG(text: string, sizePx = 220, fgColor = '#000000', bgColor = '#FFFFFF'): string {
+  const safeFg = sanitizeHexColor(fgColor, '#000000');
+  const safeBg = sanitizeHexColor(bgColor, '#FFFFFF');
+  const built = buildQRCodePathData(text, sizePx);
+  if (built) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${sizePx} ${sizePx}" width="${sizePx}" height="${sizePx}" shape-rendering="crispEdges">
+  <rect width="100%" height="100%" fill="${safeBg}" rx="8" />
+  <path d="${built.pathD}" fill="${safeFg}" />
 </svg>`;
   }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${sizePx} ${sizePx}" width="${sizePx}" height="${sizePx}">
+  <rect width="100%" height="100%" fill="${safeBg}" />
+  <text x="50%" y="50%" text-anchor="middle" fill="${safeFg}" font-size="12" font-family="sans-serif">QR Error</text>
+</svg>`;
 }

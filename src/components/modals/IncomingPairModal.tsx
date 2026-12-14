@@ -11,7 +11,7 @@ import {
 import { executeSync } from '../../services/syncEngine';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui';
-import { ShieldCheck, Smartphone, RefreshCw, ArrowRight, KeyRound, Eye, EyeOff, Lock } from 'lucide-react';
+import { ShieldCheck, Smartphone, RefreshCw, ArrowRight, KeyRound, Eye, EyeOff, Lock, AlertTriangle } from 'lucide-react';
 
 interface IncomingPairModalProps {
   payload: ParsedPairingPayload | null;
@@ -47,6 +47,7 @@ export const IncomingPairModal: React.FC<IncomingPairModalProps> = ({
 
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState('');
+  const [confirmExternalRelay, setConfirmExternalRelay] = useState(false);
 
   const lastInitKeyRef = useRef<string>('');
   const errorBannerRef = useRef<HTMLDivElement | null>(null);
@@ -64,6 +65,7 @@ export const IncomingPairModal: React.FC<IncomingPairModalProps> = ({
     setNeedLegacyLocalPass(false);
     setLegacyLocalPass('');
     setError('');
+    setConfirmExternalRelay(false);
     setMatchedVaultUserId(null);
 
     let cancelled = false;
@@ -118,6 +120,9 @@ export const IncomingPairModal: React.FC<IncomingPairModalProps> = ({
         throw new Error(
           'This legacy pairing QR code does not protect your vault key. Generate a fresh protected QR code on your primary device.'
         );
+      }
+      if (payload.isExternalRelay && !confirmExternalRelay) {
+        throw new Error('Please confirm that you trust the external relay domain shown below before pairing.');
       }
 
       const trimmedCode = singleAccessCode.trim();
@@ -302,6 +307,30 @@ export const IncomingPairModal: React.FC<IncomingPairModalProps> = ({
           </div>
         </div>
 
+        {payload.rejectedRelayUrl && (
+          <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-400/35 text-amber-200 text-xs font-semibold text-left flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
+            <span>
+              Blocked untrusted relay URL from QR link and defaulted to your local origin ({payload.remoteUrl}).
+            </span>
+          </div>
+        )}
+
+        {payload.isExternalRelay && (
+          <label className="p-3 rounded-2xl bg-amber-500/15 border border-amber-400/35 text-amber-100 text-xs text-left flex items-start gap-2.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={confirmExternalRelay}
+              onChange={(e) => setConfirmExternalRelay(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded border-amber-300 text-[#0071E3] focus:ring-[#0071E3] shrink-0"
+            />
+            <span>
+              <strong>External relay warning:</strong> This link points to a third-party relay host{' '}
+              <span className="font-mono text-amber-200">{payload.remoteUrl}</span>. Confirm you trust this relay to carry your encrypted ciphertext batches.
+            </span>
+          </label>
+        )}
+
         {/* Single Access Password / Pairing PIN */}
         {!syncing && !payload.isExpired && !isLegacyRejected && (
           <div className="text-left p-3.5 rounded-2xl bg-[#0071E3]/15 border border-[#60A5FA]/35 space-y-2.5">
@@ -429,7 +458,7 @@ export const IncomingPairModal: React.FC<IncomingPairModalProps> = ({
           </button>
           <button
             type="submit"
-            disabled={syncing || !!payload.isExpired || isLegacyRejected}
+            disabled={syncing || !!payload.isExpired || isLegacyRejected || (Boolean(payload.isExternalRelay) && !confirmExternalRelay)}
             className="flex-[1.35] min-h-[44px] py-2.5 px-4 rounded-full bg-[#0071E3] hover:bg-[#0077ED] disabled:opacity-50 text-white text-xs font-semibold shadow-lg shadow-[#0071E3]/35 transition-all flex items-center justify-center gap-2 active:scale-[0.98]"
           >
             {syncing ? (

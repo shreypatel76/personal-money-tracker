@@ -154,6 +154,7 @@ export async function seedUserData(userId: string, isDemoUser = false): Promise<
     currency: 'INR',
     autoLockMinutes: 0,
     backupReminderDays: 7,
+    soundEnabled: true,
     updatedAt: now,
   });
 

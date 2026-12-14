@@ -4,8 +4,14 @@ import { useTheme } from '../../../context/ThemeContext';
 import { SettingsSection } from '../SettingsSection';
 import { SettingsRow } from '../SettingsRow';
 import { SettingsSegmentedControl } from '../SettingsSegmentedControl';
+import { SettingsToggle } from '../SettingsToggle';
 import { AccentPicker, IsoIcon, setMotionPreference } from '../../../ui';
 import type { ThemeMode } from '../../../types';
+import {
+  isSoundEnabled,
+  playConfirmationSound,
+  setSoundEnabled,
+} from '../../../utils/soundEffects';
 import {
   Sun,
   Moon,
@@ -15,6 +21,7 @@ import {
   Type,
   PanelLeftClose,
   Sparkles,
+  Volume2,
 } from 'lucide-react';
 
 export const AppearanceSection: React.FC = () => {
@@ -150,7 +157,6 @@ export const AppearanceSection: React.FC = () => {
           iconTheme="iso-amber"
           title="Motion & Animations"
           subtitle="Hardware-accelerated CSS animations, spring dynamics, and entrance timing"
-          borderBottom={false}
         >
           <SettingsSegmentedControl
             options={[
@@ -169,6 +175,27 @@ export const AppearanceSection: React.FC = () => {
               const mappedMotion = val === 'disabled' ? 'off' : val === 'reduced' ? 'reduced' : 'full';
               setMotionPreference(mappedMotion);
               updateSettings({ animationSpeed: val as 'enabled' | 'reduced' | 'disabled' });
+            }}
+          />
+        </SettingsRow>
+
+        {/* Tactile Sound Feedback */}
+        <SettingsRow
+          icon={Volume2}
+          iconTheme="iso-blue"
+          title="Sound Effects & Audio Feedback"
+          subtitle="Subtle confirmation chimes when recording transactions, swiping wallets, and navigating"
+          borderBottom={false}
+        >
+          <SettingsToggle
+            ariaLabel="Toggle sound effects"
+            checked={userSettings?.soundEnabled ?? isSoundEnabled()}
+            onChange={(checked) => {
+              setSoundEnabled(checked);
+              void updateSettings({ soundEnabled: checked });
+              if (checked) {
+                playConfirmationSound();
+              }
             }}
           />
         </SettingsRow>

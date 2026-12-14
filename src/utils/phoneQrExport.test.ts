@@ -49,4 +49,28 @@ describe('Phone QR Export Generator', () => {
     expect(result.qrText).toContain('John Doe');
     expect(result.svg).toBeDefined();
   });
+
+  it('escapes HTML, script breakout tags, and formula triggers cleanly', () => {
+    const hostileData: PhoneExportData = {
+      ...sampleData,
+      userName: '<img src=x onerror=alert(1)>',
+      wallets: [{ name: '<script>evil()</script>', balance: '100', type: 'bank' }],
+      recentTransactions: [
+        {
+          date: '2026-11-28',
+          type: 'expense',
+          amount: '50',
+          category: 'Food',
+          desc: '</script><script>alert(2)</script>=CMD|calc',
+        },
+      ],
+    };
+
+    const html = buildPhoneHtmlStatement(hostileData);
+    expect(html).not.toContain('<img src=x');
+    expect(html).not.toContain('<script>evil()');
+    expect(html).not.toContain('</script><script>alert(2)');
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(html).toContain('\\u003c/script\\u003e');
+  });
 });

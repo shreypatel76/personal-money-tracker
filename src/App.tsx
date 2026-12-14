@@ -5,10 +5,18 @@ import { Sidebar, type NavigationTab } from './components/Sidebar';
 import { Header } from './components/Header';
 import { MobileTabBar } from './components/MobileTabBar';
 import { AddIncomeModal } from './components/modals/AddIncomeModal';
+import {
+  playExpenseAddedSound,
+  playIncomeAddedSound,
+  playNavigationSound,
+} from './utils/soundEffects';
 import { AddExpenseModal } from './components/modals/AddExpenseModal';
 import { TransferModal } from './components/modals/TransferModal';
 import { InvestmentModal } from './components/modals/InvestmentModal';
 import { IncomingPairModal } from './components/modals/IncomingPairModal';
+import { AuthModalDrawer } from './components/modals/AuthModalDrawer';
+import { GuestMigrationModal } from './components/modals/GuestMigrationModal';
+import type { GuestMigrationSummary } from './services/guestMigration';
 import {
   parsePairingFragment,
   resolveEffectiveRelayUrl,
@@ -153,7 +161,19 @@ const TAB_ORDER: NavigationTab[] = [
 ];
 
 export const App: React.FC = () => {
-  const { currentUser, userSettings, isLoading, isLocked, reloadUserSettings } = useAuth();
+  const {
+    currentUser,
+    userSettings,
+    isLoading,
+    isLocked,
+    reloadUserSettings,
+    enterGuestMode,
+    checkGuestMigrationCandidate,
+    migrateGuestToCurrentAccount,
+    discardGuestProfile,
+    pendingRecoveryInfo,
+    dismissPendingRecoveryInfo,
+  } = useAuth();
   const { wallets, transactions, expenseCategories, incomeCategories, addExpense, addIncome } = useFinance();
   const toast = useToast();
   const lastAutoSyncAtRef = useRef<number>(0);
@@ -164,6 +184,12 @@ export const App: React.FC = () => {
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategoryId>('profile');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [incomingPairPayload, setIncomingPairPayload] = useState<ParsedPairingPayload | null>(null);
+  const [authModalState, setAuthModalState] = useState<{ open: boolean; mode: 'signup' | 'login' }>({
+    open: false,
+    mode: 'signup',
+  });
+  const [guestMigration, setGuestMigration] = useState<GuestMigrationSummary | null>(null);
+  const [recoveryCopied, setRecoveryCopied] = useState(false);
   const [showLanding, setShowLanding] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const hasPairHash = Boolean(parsePairingFragment(window.location.hash));
@@ -186,6 +212,23 @@ export const App: React.FC = () => {
     }
     prevUserRef.current = nextId;
   }, [currentUser]);
+
+  // Detect unsynced local Guest financial data after signing into / registering an account
+  useEffect(() => {
+    if (!currentUser || currentUser.isGuest || isLocked) {
+      setGuestMigration(null);
+      return;
+    }
+    let active = true;
+    void checkGuestMigrationCandidate(currentUser.id).then((summary) => {
+      if (active && summary) {
+        setGuestMigration(summary);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentUser, isLocked, checkGuestMigrationCandidate]);
 
   useEffect(() => {
     const checkHash = () => {
@@ -529,11 +572,11 @@ export const App: React.FC = () => {
     ];
   }, []);
 
-  // Quick categories combining both
+  // Quick categories tagged by transaction type
   const quickCategories = useMemo(() => {
     return [
-      ...expenseCategories.map((c) => ({ id: c.id, name: c.name })),
-      ...incomeCategories.map((c) => ({ id: c.id, name: c.name })),
+      ...expenseCategories.map((c) => ({ id: c.id, name: c.name, type: 'expense' as const })),
+      ...incomeCategories.map((c) => ({ id: c.id, name: c.name, type: 'income' as const })),
     ];
   }, [expenseCategories, incomeCategories]);
 
@@ -553,6 +596,7 @@ export const App: React.FC = () => {
           paymentMethod: txPaymentMethod,
           description: draft.note || 'Quick Income',
         });
+        playIncomeAddedSound();
         toast({ message: `Income of ₹${(draft.amountPaise / 100).toFixed(2)} recorded` });
       } else {
         const cat = expenseCategories.find((c) => c.id === draft.categoryId);
@@ -566,6 +610,7 @@ export const App: React.FC = () => {
           paymentMethod: txPaymentMethod,
           description: draft.note || 'Quick Expense',
         });
+        playExpenseAddedSound();
         toast({ message: `Expense of ₹${(draft.amountPaise / 100).toFixed(2)} recorded` });
       }
     } catch (err: unknown) {
@@ -605,6 +650,19 @@ export const App: React.FC = () => {
               }
               setShowLanding(false);
             }}
+            onEnterGuest={async (targetTab) => {
+              const res = await enterGuestMode();
+              if (!res.success) {
+                toast({ message: res.error || 'Could not start guest session.' });
+                return;
+              }
+              if (targetTab) setCurrentTab(targetTab);
+              if (typeof window !== 'undefined') {
+                window.sessionStorage.setItem('pf-entered-app', '1');
+              }
+              setShowLanding(false);
+              toast({ message: 'Exploring in Guest Mode — sign up anytime to save & sync across devices.' });
+            }}
             onOpenPairingPayload={(payload) => setIncomingPairPayload(payload)}
           />
         </React.Fragment>
@@ -617,6 +675,13 @@ export const App: React.FC = () => {
               onBackToLanding={() => {
                 setAuthStartWithPair(false);
                 setShowLanding(true);
+              }}
+              onEnterGuest={async () => {
+                const res = await enterGuestMode();
+                if (res.success && typeof window !== 'undefined') {
+                  window.sessionStorage.setItem('pf-entered-app', '1');
+                  setShowLanding(false);
+                }
               }}
               onOpenPairingPayload={(payload) => setIncomingPairPayload(payload)}
             />
@@ -663,6 +728,7 @@ export const App: React.FC = () => {
           <Sidebar
             currentTab={currentTab}
             onSelectTab={(tab) => {
+              playNavigationSound();
               if (tab === 'backup') {
                 setSettingsCategory('backup');
                 setCurrentTab('settings');
@@ -676,7 +742,7 @@ export const App: React.FC = () => {
           />
 
           {/* Main Content Area */}
-          <div className="flex-1 min-w-0 flex flex-col h-[100dvh] overflow-y-auto px-3.5 sm:px-6 lg:px-7 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-6">
+          <div className="flex-1 min-w-0 flex flex-col h-[100dvh] overflow-y-auto overflow-x-hidden px-3.5 sm:px-6 lg:px-7 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-6">
             <div className="w-full max-w-[1600px] mx-auto flex-1 flex flex-col">
               {currentTab === 'dashboard' && (
                 <Header
@@ -693,7 +759,76 @@ export const App: React.FC = () => {
                   onOpenAddExpense={() => setExpenseModalOpen(true)}
                   onOpenAddInvestment={() => setInvestmentModalOpen(true)}
                   onOpenTransfer={() => setTransferModalOpen(true)}
+                  onOpenAuthModal={(mode) => setAuthModalState({ open: true, mode })}
                 />
+              )}
+
+              {currentUser.isGuest && (
+                <div className="mb-3 mt-2 rounded-2xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                  <div className="min-w-0">
+                    <span className="font-bold text-amber-700 dark:text-amber-300">
+                      Guest Mode Active
+                    </span>
+                    <span className="text-[var(--text-secondary)] ml-1.5">
+                      Sign up or log in to save &amp; sync your financial records across devices. Your guest entries stay safe.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setAuthModalState({ open: true, mode: 'signup' })}
+                      className="px-3 py-1.5 min-h-[34px] rounded-xl bg-[#0071E3] hover:bg-[#0077ED] text-white font-bold text-xs shadow-xs"
+                    >
+                      Sign Up
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAuthModalState({ open: true, mode: 'login' })}
+                      className="px-3 py-1.5 min-h-[34px] rounded-xl bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] font-semibold text-xs hover:bg-[var(--elevated)]"
+                    >
+                      Log In
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {pendingRecoveryInfo && (
+                <div className="mb-3 mt-2 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                  <div className="space-y-1 min-w-0">
+                    <p className="font-bold text-emerald-700 dark:text-emerald-300">
+                      Save Your Account Recovery Key ({pendingRecoveryInfo.email})
+                    </p>
+                    <p className="text-[var(--text-secondary)]">
+                      Keep this code in a safe place so you can still unlock encrypted cloud data if you ever reset your password:
+                    </p>
+                    <code className="inline-block px-2.5 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)] font-mono font-bold text-[11px] text-[var(--text)] break-all select-all">
+                      {pendingRecoveryInfo.recoveryCode}
+                    </code>
+                  </div>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(pendingRecoveryInfo.recoveryCode).catch(() => {});
+                        setRecoveryCopied(true);
+                        toast({ message: 'Recovery key copied to clipboard' });
+                      }}
+                      className="px-3 py-1.5 min-h-[36px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                    >
+                      {recoveryCopied ? 'Copied' : 'Copy Key'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecoveryCopied(false);
+                        dismissPendingRecoveryInfo();
+                      }}
+                      className="px-3 py-1.5 min-h-[36px] rounded-xl bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] font-semibold"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
               )}
 
               <main className={`flex-1 ${currentTab !== 'dashboard' ? 'pt-4 sm:pt-6' : ''}`}>
@@ -723,12 +858,41 @@ export const App: React.FC = () => {
           {/* Mobile Bottom Navigation */}
           <MobileTabBar
             currentTab={currentTab}
-            onSelectTab={(tab) => setCurrentTab(tab)}
+            onSelectTab={(tab) => {
+              if (tab !== currentTab) playNavigationSound();
+              setCurrentTab(tab);
+            }}
             onOpenMore={() => setIsMobileMenuOpen(true)}
           />
 
           {/* PWA Install Banner */}
           <InstallPrompt />
+
+          <AuthModalDrawer
+            isOpen={authModalState.open}
+            initialMode={authModalState.mode}
+            isGuestSession={Boolean(currentUser.isGuest)}
+            onClose={() => setAuthModalState((prev) => ({ ...prev, open: false }))}
+            onOpenPairingPayload={(payload) => setIncomingPairPayload(payload)}
+          />
+
+          <GuestMigrationModal
+            summary={guestMigration}
+            targetEmailOrName={currentUser.email || currentUser.displayName}
+            onMigrate={async (guestId) => {
+              const { migratedCount } = await migrateGuestToCurrentAccount(guestId);
+              setGuestMigration(null);
+              toast({
+                message: `Safely merged ${migratedCount} guest record(s) into your account.`,
+              });
+            }}
+            onSkipKeepSeparate={() => setGuestMigration(null)}
+            onDiscardGuest={async (guestId) => {
+              await discardGuestProfile(guestId);
+              setGuestMigration(null);
+              toast({ message: 'Removed temporary guest data.' });
+            }}
+          />
         </div>
       )}
 

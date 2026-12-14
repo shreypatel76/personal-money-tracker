@@ -1,21 +1,33 @@
 import {
   buildCorsHeaders,
+  checkDistributedRateLimit,
+  extractClientIp,
   getUpstashConfig,
   isRateLimited,
+  isValidSyncAuthHeader,
   isValidVaultId,
   jsonResponse,
   MAX_ENVELOPE_BYTES,
   pullVaultEnvelopes,
   pushVaultEnvelope,
   RelayQuotaError,
+  RelayUnauthorizedError,
+  verifyAndBindPushAuth,
   type RelayEnvelopeRecord,
 } from '../../_lib/relayStore';
+import {
+  assertVaultOwnershipAccess,
+  AuthServiceError,
+  UpstashAuthDriver,
+  type AuthStorageDriver,
+} from '../../_lib/authStore';
 
 export async function handleSyncRequest(
   request: Request,
   options?: {
     env?: Record<string, string | undefined>;
     fetchImpl?: typeof fetch;
+    authDriver?: AuthStorageDriver;
   }
 ): Promise<Response> {
   const env = options?.env ?? process.env;
@@ -43,10 +55,7 @@ export async function handleSyncRequest(
     );
   }
 
-  const ip =
-    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-    request.headers.get('x-real-ip') ||
-    'unknown';
+  const ip = extractClientIp(request);
 
   if (isRateLimited(`${ip}:${vaultId}`)) {
     return jsonResponse(
@@ -76,7 +85,32 @@ export async function handleSyncRequest(
     );
   }
 
+  const syncAuthToken = request.headers.get('x-sync-auth');
+  if (!isValidSyncAuthHeader(syncAuthToken)) {
+    return jsonResponse(
+      { error: 'Missing or invalid X-Sync-Auth token.', code: 'UNAUTHORIZED' },
+      401,
+      corsHeaders
+    );
+  }
+
   try {
+    if (await checkDistributedRateLimit({ config: kvConfig, bucketKey: `${ip}:${vaultId}`, fetchImpl })) {
+      return jsonResponse(
+        {
+          error: 'Rate limit exceeded to stay within free-tier quotas. Please wait a minute or use Offline File Sync (.pfsync).',
+          code: 'RATE_LIMITED',
+          retryAfterSeconds: 60,
+          fallbackMode: 'offline_file_or_byo_relay',
+        },
+        429,
+        { ...corsHeaders, 'Retry-After': '60' }
+      );
+    }
+
+    const authDriver = options?.authDriver ?? new UpstashAuthDriver(kvConfig, fetchImpl);
+    await assertVaultOwnershipAccess(authDriver, request, vaultId);
+
     if (action === 'push') {
       if (request.method !== 'POST') {
         return jsonResponse({ error: 'Method not allowed', code: 'METHOD_NOT_ALLOWED' }, 405, corsHeaders);
@@ -137,6 +171,13 @@ export async function handleSyncRequest(
         );
       }
 
+      await verifyAndBindPushAuth({
+        config: kvConfig,
+        vaultId,
+        authToken: syncAuthToken,
+        fetchImpl,
+      });
+
       const pushed = await pushVaultEnvelope({
         config: kvConfig,
         vaultId,
@@ -164,6 +205,7 @@ export async function handleSyncRequest(
       const pulled = await pullVaultEnvelopes({
         config: kvConfig,
         vaultId,
+        authToken: syncAuthToken,
         since,
         fetchImpl,
       });
@@ -181,6 +223,28 @@ export async function handleSyncRequest(
 
     return jsonResponse({ error: 'Sync action not found', code: 'NOT_FOUND' }, 404, corsHeaders);
   } catch (err) {
+    if (err instanceof AuthServiceError) {
+      return jsonResponse(
+        {
+          error: err.message,
+          code: err.code,
+        },
+        err.status,
+        corsHeaders
+      );
+    }
+
+    if (err instanceof RelayUnauthorizedError) {
+      return jsonResponse(
+        {
+          error: err.message,
+          code: 'UNAUTHORIZED',
+        },
+        401,
+        corsHeaders
+      );
+    }
+
     if (err instanceof RelayQuotaError) {
       return jsonResponse(
         {

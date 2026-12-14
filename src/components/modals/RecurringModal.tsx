@@ -3,6 +3,7 @@ import { Modal } from '../Modal';
 import { useFinance } from '../../context/FinanceContext';
 import { rupeesToPaise } from '../../services/currency';
 import type { RecurrenceFrequency } from '../../types';
+import { playConfirmationSound } from '../../utils/soundEffects';
 
 interface RecurringModalProps {
   isOpen: boolean;
@@ -74,6 +75,8 @@ export const RecurringModal: React.FC<RecurringModalProps> = ({ isOpen, onClose 
         autoProcess,
         notes,
       });
+
+      playConfirmationSound();
 
       setTitle('');
       setAmount('');

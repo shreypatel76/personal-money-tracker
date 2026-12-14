@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { generateSpreadsheetML, ExcelSheetData, buildQuickSheetData } from './excelExport';
+import {
+  generateSpreadsheetML,
+  ExcelSheetData,
+  buildQuickSheetData,
+  escapeCsvCell,
+  sanitizeSpreadsheetFormulaCell,
+} from './excelExport';
 
 describe('SpreadsheetML Multi-Sheet Excel Generator', () => {
   it('generates a valid XML SpreadsheetML workbook with custom styles', () => {
@@ -111,5 +117,25 @@ describe('SpreadsheetML Multi-Sheet Excel Generator', () => {
     expect(xml).toContain('QuickSheet Summary');
     expect(xml).toContain('Recent Transactions');
     expect(xml).toContain('50000'); // 5,000,000 / 100
+  });
+
+  it('neutralizes CSV and XML formula injection triggers', () => {
+    expect(sanitizeSpreadsheetFormulaCell('=SUM(A1:A2)')).toBe("'=SUM(A1:A2)");
+    expect(sanitizeSpreadsheetFormulaCell('+cmd|calc')).toBe("'+cmd|calc");
+    expect(sanitizeSpreadsheetFormulaCell('-100')).toBe("'-100");
+    expect(sanitizeSpreadsheetFormulaCell('@IMPORTXML')).toBe("'@IMPORTXML");
+    expect(sanitizeSpreadsheetFormulaCell('\t=1+1')).toBe("'\t=1+1");
+    expect(sanitizeSpreadsheetFormulaCell('-')).toBe('-');
+    expect(escapeCsvCell('=1+1,"quote"')).toBe('"\'=1+1,""quote"""');
+
+    const sheets: ExcelSheetData[] = [
+      {
+        name: 'FormulaTest',
+        columns: [{ title: 'Desc', key: 'desc', type: 'String' }],
+        rows: [{ desc: '=HYPERLINK("http://evil.com")' }],
+      },
+    ];
+    const xml = generateSpreadsheetML(sheets);
+    expect(xml).toContain('&apos;=HYPERLINK');
   });
 });

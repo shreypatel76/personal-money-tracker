@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Modal } from '../Modal';
 import { useFinance } from '../../context/FinanceContext';
 import { rupeesToPaise } from '../../services/currency';
+import { playTransactionSuccessSound } from '../../utils/soundEffects';
 
 interface ContributeGoalModalProps {
   isOpen: boolean;
@@ -78,6 +79,8 @@ export const ContributeGoalModal: React.FC<ContributeGoalModalProps> = ({
         date,
         description: description || `Allocation for ${selectedGoal?.name}`,
       });
+
+      playTransactionSuccessSound();
 
       setAmount('');
       setDescription('');

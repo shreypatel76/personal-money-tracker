@@ -221,10 +221,15 @@ export const OfflineSyncSection: React.FC = () => {
   };
 
   const handleSaveRelay = () => {
-    setSavedCustomRelayUrl(relayInput);
-    setEditingRelay(false);
-    loadVault();
-    pushToast({ message: relayInput.trim() ? 'Custom relay endpoint saved' : 'Reset to automatic built-in relay' });
+    try {
+      setSavedCustomRelayUrl(relayInput);
+      setSyncError('');
+      setEditingRelay(false);
+      loadVault();
+      pushToast({ message: relayInput.trim() ? 'Custom relay endpoint saved' : 'Reset to automatic built-in relay' });
+    } catch (err) {
+      setSyncError((err as Error).message || 'Invalid relay URL');
+    }
   };
 
   const lastSyncStr = vault?.lastSyncedAt

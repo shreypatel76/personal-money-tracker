@@ -70,6 +70,17 @@ export async function hashPassword(password: string, saltHex: string): Promise<s
   return bytesToHex(derivedBits);
 }
 
+export function constantTimeEqual(a: string, b: string): boolean {
+  const maxLen = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i++) {
+    const ca = i < a.length ? a.charCodeAt(i) : 0;
+    const cb = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= ca ^ cb;
+  }
+  return diff === 0;
+}
+
 /**
  * Verify a password attempt against stored hash and salt
  */
@@ -78,8 +89,9 @@ export async function verifyPassword(
   storedHash: string,
   saltHex: string
 ): Promise<boolean> {
+  if (!storedHash || !saltHex) return false;
   const computedHash = await hashPassword(attempt, saltHex);
-  return computedHash === storedHash;
+  return constantTimeEqual(computedHash, storedHash);
 }
 
 /**

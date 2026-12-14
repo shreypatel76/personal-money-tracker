@@ -3,6 +3,7 @@ import { handleHealthRequest } from '../../api/health';
 import { handleSyncRequest } from '../../api/sync/[vaultId]/[action]';
 import { MAX_ENVELOPE_BYTES, resetRateLimitCache } from '../../api/_lib/relayStore';
 import {
+  deriveRelayAuthToken,
   deriveSyncKey,
   encryptChangeBatch,
   decryptChangeBatch,
@@ -20,6 +21,7 @@ import type { DecryptedChangeBatch, Transaction } from '../types';
 function createMemoryUpstashFetch() {
   const lists = new Map<string, string[]>();
   const counters = new Map<string, number>();
+  const strings = new Map<string, string>();
   let commandCalls = 0;
 
   const execCommand = (cmd: unknown[]) => {
@@ -27,6 +29,18 @@ function createMemoryUpstashFetch() {
     const op = String(cmd[0] || '').toUpperCase();
     const key = String(cmd[1] || '');
 
+    if (op === 'GET') {
+      return { result: strings.get(key) ?? null };
+    }
+    if (op === 'SET') {
+      const value = String(cmd[2] || '');
+      const hasNx = cmd.slice(3).some((arg) => String(arg).toUpperCase() === 'NX');
+      if (hasNx && strings.has(key)) {
+        return { result: null };
+      }
+      strings.set(key, value);
+      return { result: 'OK' };
+    }
     if (op === 'INCR') {
       const next = (counters.get(key) || 0) + 1;
       counters.set(key, next);
@@ -113,8 +127,10 @@ describe('Vercel Serverless Relay & Health Endpoints', () => {
     expect(body.fallbackMode).toBe('offline_file_or_byo_relay');
   });
 
-  it('pushes and pulls encrypted envelopes via single-list Upstash commands with monotonic serverSeq', async () => {
+  it('pushes and pulls encrypted envelopes via single-list Upstash commands with monotonic serverSeq and X-Sync-Auth', async () => {
     const { mockFetch, getCommandCalls } = createMemoryUpstashFetch();
+    const authToken = await deriveRelayAuthToken(validVaultId, 'vault-secret-for-unit-test');
+    const wrongToken = await deriveRelayAuthToken(validVaultId, 'wrong-attacker-secret');
 
     const pushEnvelope = {
       version: '1.0',
@@ -128,10 +144,21 @@ describe('Vercel Serverless Relay & Health Endpoints', () => {
       createdAt: '2026-12-08T10:00:00.000Z',
     };
 
-    const pushRes = await handleSyncRequest(
+    // Missing X-Sync-Auth must fail with 401
+    const unauthPushRes = await handleSyncRequest(
       new Request(`https://app.vercel.app/api/sync/${validVaultId}/push`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(pushEnvelope),
+      }),
+      { env: kvEnv, fetchImpl: mockFetch }
+    );
+    expect(unauthPushRes.status).toBe(401);
+
+    const pushRes = await handleSyncRequest(
+      new Request(`https://app.vercel.app/api/sync/${validVaultId}/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Sync-Auth': authToken },
         body: JSON.stringify(pushEnvelope),
       }),
       { env: kvEnv, fetchImpl: mockFetch }
@@ -141,23 +168,46 @@ describe('Vercel Serverless Relay & Health Endpoints', () => {
     expect(pushData.success).toBe(true);
     expect(pushData.cursor).toBe('s:000000000001');
 
+    // Wrong X-Sync-Auth on subsequent push or pull must fail with 401
+    const hijackedPushRes = await handleSyncRequest(
+      new Request(`https://app.vercel.app/api/sync/${validVaultId}/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Sync-Auth': wrongToken },
+        body: JSON.stringify(pushEnvelope),
+      }),
+      { env: kvEnv, fetchImpl: mockFetch }
+    );
+    expect(hijackedPushRes.status).toBe(401);
+
+    const wrongPullRes = await handleSyncRequest(
+      new Request(`https://app.vercel.app/api/sync/${validVaultId}/pull`, {
+        method: 'GET',
+        headers: { 'X-Sync-Auth': wrongToken },
+      }),
+      { env: kvEnv, fetchImpl: mockFetch }
+    );
+    expect(wrongPullRes.status).toBe(401);
+
     const callsBeforePull = getCommandCalls();
     const pullRes = await handleSyncRequest(
-      new Request(`https://app.vercel.app/api/sync/${validVaultId}/pull`, { method: 'GET' }),
+      new Request(`https://app.vercel.app/api/sync/${validVaultId}/pull`, {
+        method: 'GET',
+        headers: { 'X-Sync-Auth': authToken },
+      }),
       { env: kvEnv, fetchImpl: mockFetch }
     );
     expect(pullRes.status).toBe(200);
     const pullData = await pullRes.json();
     expect(pullData.envelopes).toHaveLength(1);
     expect(pullData.latestCursor).toBe('s:000000000001');
-    // Pull uses strictly 1 Redis LRANGE command
-    expect(getCommandCalls() - callsBeforePull).toBe(1);
+    // Pull uses bounded single-vault pipeline (rate-limit + auth + LRANGE)
+    expect(getCommandCalls() - callsBeforePull).toBeLessThanOrEqual(4);
 
     // Incremental pull with latestCursor returns 0 duplicates
     const pullNextRes = await handleSyncRequest(
       new Request(
         `https://app.vercel.app/api/sync/${validVaultId}/pull?since=${encodeURIComponent(pullData.latestCursor)}`,
-        { method: 'GET' }
+        { method: 'GET', headers: { 'X-Sync-Auth': authToken } }
       ),
       { env: kvEnv, fetchImpl: mockFetch }
     );
@@ -166,7 +216,24 @@ describe('Vercel Serverless Relay & Health Endpoints', () => {
     expect(pullNextData.latestCursor).toBe('s:000000000001');
   });
 
+  it('rejects prototype-polluting vaultIds (__proto__, constructor, prototype) with 400 INVALID_VAULT_ID', async () => {
+    const authToken = await deriveRelayAuthToken('constructor', 'test-secret');
+    for (const badId of ['__proto__', 'constructor', 'prototype', 'toString']) {
+      const res = await handleSyncRequest(
+        new Request(`https://app.vercel.app/api/sync/${badId}/pull`, {
+          method: 'GET',
+          headers: { 'X-Sync-Auth': authToken },
+        }),
+        { env: kvEnv }
+      );
+      expect(res.status).toBe(400);
+      const body = await res.json();
+      expect(body.code).toBe('INVALID_VAULT_ID');
+    }
+  });
+
   it('rejects oversized envelopes (413) and surfaces KV quota exhaustion (429 RELAY_QUOTA_EXCEEDED)', async () => {
+    const authToken = await deriveRelayAuthToken(validVaultId, 'vault-secret-for-unit-test');
     const oversizedBody = JSON.stringify({
       iv: '0123',
       cursor: '2026-12-08T10:00:00.000Z',
@@ -177,9 +244,10 @@ describe('Vercel Serverless Relay & Health Endpoints', () => {
     const largeRes = await handleSyncRequest(
       new Request(`https://app.vercel.app/api/sync/${validVaultId}/push`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Sync-Auth': authToken },
         body: oversizedBody,
       }),
-      { env: kvEnv }
+      { env: kvEnv, fetchImpl: createMemoryUpstashFetch().mockFetch }
     );
     expect(largeRes.status).toBe(413);
     const largeData = await largeRes.json();
@@ -191,7 +259,10 @@ describe('Vercel Serverless Relay & Health Endpoints', () => {
       })) as typeof fetch;
 
     const quotaRes = await handleSyncRequest(
-      new Request(`https://app.vercel.app/api/sync/${validVaultId}/pull`, { method: 'GET' }),
+      new Request(`https://app.vercel.app/api/sync/${validVaultId}/pull`, {
+        method: 'GET',
+        headers: { 'X-Sync-Auth': authToken },
+      }),
       { env: kvEnv, fetchImpl: quotaFetch }
     );
     expect(quotaRes.status).toBe(429);
@@ -279,6 +350,39 @@ describe('HttpSyncAdapter Quota Parsing & Circuit Breaker', () => {
       expect(pullRes.code).toBe('RELAY_QUOTA_EXCEEDED');
       expect(pullRes.retryAfterSeconds).toBe(1800);
       expect(pullRes.status).toBe(429);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('attaches X-Sync-Auth header cleanly on HttpSyncAdapter push and pull requests', async () => {
+    const capturedHeaders: Array<HeadersInit | undefined> = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      capturedHeaders.push(init?.headers);
+      return new Response(JSON.stringify({ success: true, envelopes: [], latestCursor: 'c1', cursor: 'c1' }), {
+        status: 200,
+      });
+    }) as typeof fetch;
+
+    try {
+      const token = await deriveRelayAuthToken('vault_12345678', 'secret-token-value');
+      const adapter = new HttpSyncAdapter('https://example.vercel.app', token);
+      await adapter.push('vault_12345678', {
+        version: '1.0',
+        vaultId: 'vault_12345678',
+        iv: 'abcd',
+        salt: '0123',
+        ciphertext: 'ef01',
+        cursor: 'c1',
+        deviceId: 'dev-1',
+        createdAt: '2026-12-08T10:00:00.000Z',
+      });
+      await adapter.pull('vault_12345678');
+
+      expect(capturedHeaders).toHaveLength(2);
+      expect((capturedHeaders[0] as Record<string, string>)['X-Sync-Auth']).toBe(token);
+      expect((capturedHeaders[1] as Record<string, string>)['X-Sync-Auth']).toBe(token);
     } finally {
       globalThis.fetch = originalFetch;
     }

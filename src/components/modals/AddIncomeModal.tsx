@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Modal } from '../Modal';
 import { useFinance } from '../../context/FinanceContext';
 import { rupeesToPaise } from '../../services/currency';
+import { playIncomeAddedSound } from '../../utils/soundEffects';
 
 interface AddIncomeModalProps {
   isOpen: boolean;
@@ -67,6 +68,8 @@ export const AddIncomeModal: React.FC<AddIncomeModalProps> = ({ isOpen, onClose 
         description,
         notes,
       });
+
+      playIncomeAddedSound();
 
       // Reset & close
       setAmount('');
